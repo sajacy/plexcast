@@ -250,6 +250,24 @@ class HubStateTests(unittest.IsolatedAsyncioTestCase):
     def _hub(self) -> HubState:
         return HubState(cfg=Settings(history_file=self._history_file), provider=_StubProvider())
 
+    async def test_broadcast_shoutout_sends_message_to_clients(self) -> None:
+        hub = self._hub()
+        sent: list[str] = []
+
+        class _DummyWS:
+            async def send_text(self, payload: str) -> None:
+                sent.append(payload)
+
+        hub.ws_clients.add(_DummyWS())  # type: ignore[arg-type]
+        await hub.broadcast_shoutout("Coffee stop at exit 42?", "Car 1")
+
+        self.assertEqual(len(sent), 1)
+        msg = __import__("json").loads(sent[0])
+        self.assertEqual(msg["type"], "shoutout")
+        self.assertEqual(msg["text"], "Coffee stop at exit 42?")
+        self.assertEqual(msg["sender"], "Car 1")
+        self.assertIn("ts", msg)
+
     async def test_queue_next_prev_and_auto_radio(self) -> None:
         hub = self._hub()
         t1 = {"track_id": "1", "title": "One", "artist": "A", "duration_ms": 100000}

@@ -432,6 +432,9 @@ class HubState:
         self.data["updated_at"] = now
         await self.room.send_all({"type": "state", "state": self.data})
 
+    async def broadcast_shoutout(self, text: str, sender: str = "Remote") -> None:
+        await self.room.send_all({"type": "shoutout", "text": text, "sender": sender, "ts": time.time()})
+
     # --- Deck Mutations (OCC Proposals & Queue Controls) ---
 
     async def propose_remove_queue_item(self, expected_rev: int, index: int, track_id: str = "") -> tuple[bool, str]:

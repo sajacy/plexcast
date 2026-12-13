@@ -165,6 +165,15 @@
     <button id="pkBtn" class="btn-secondary" onclick="registerPasskey()">Setup Face ID Passkey</button>
   </div>
 
+  <div class="pair-step">
+    <div class="pair-step-num">Live</div>
+    <h3>Shoutout to Player Screens</h3>
+    <p>Send a quick message to the Playing Now nuggets feed on connected car and home screens.</p>
+    <input id="shoutoutFrom" type="text" maxlength="32" placeholder="From (e.g. Car 1)" style="width:100%;height:42px;margin-bottom:10px;background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:0 12px;color:var(--txt);font-family:var(--font);font-size:14px;outline:none;">
+    <input id="shoutoutInput" type="text" maxlength="180" placeholder="Message (e.g. Coffee stop at exit 42?)" style="width:100%;height:42px;margin-bottom:10px;background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:0 12px;color:var(--txt);font-family:var(--font);font-size:14px;outline:none;">
+    <button class="btn-primary" onclick="sendShoutout()">Send Shoutout</button>
+  </div>
+
   <div id="pairMsg" class="pair-msg"></div>
 </div>
 

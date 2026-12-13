@@ -295,6 +295,23 @@
     border-bottom-right-radius: 6px;
     color: #e8fff5;
   }
+  .bubble.shoutout {
+    border-color: rgba(245,158,11,0.55);
+    box-shadow: 0 8px 24px rgba(245,158,11,0.16);
+  }
+  .bubble.shoutout::before {
+    content: "SHOUTOUT";
+    display: inline-block;
+    margin-right: 8px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    vertical-align: middle;
+    color: #1f1300;
+    background: #f59e0b;
+  }
   @keyframes bubblePop {
     from { opacity: 0; transform: translateY(14px) scale(0.96); }
     to { opacity: 1; transform: translateY(0) scale(1); }

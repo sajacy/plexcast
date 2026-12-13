@@ -69,6 +69,16 @@ def make_control_router(auth: AuthManager, hub: HubState, provider: PlexClient) 
         )
         return JSONResponse({"ok": True, "state": hub.data})
 
+    @router.post("/car/api/shoutout", dependencies=guard)
+    async def api_shoutout(request: Request) -> JSONResponse:
+        body = await request.json()
+        text = str(body.get("text", "")).strip()
+        sender = str(body.get("sender", "Remote")).strip() or "Remote"
+        if not text:
+            raise HTTPException(status_code=400, detail="Missing shoutout text")
+        await hub.broadcast_shoutout(text[:180], sender[:32])
+        return JSONResponse({"ok": True})
+
     @router.post("/car/api/queue/remove", dependencies=guard)
     async def api_queue_remove(request: Request) -> JSONResponse:
         body = await request.json()

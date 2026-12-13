@@ -95,9 +95,24 @@ function createNuggetsFeed({tokQ, isActiveTab, isPlaying, onUpdate, onArt}) {
     } catch {}
   }
 
+  function pushShoutout(text, sender) {
+    const clean = String(text || '').trim();
+    if (!clean) return;
+    const msg = `From ${sender}: ${clean}`;
+    const item = {text: msg, side: 'right', shoutout: true};
+    shown.push(item);
+    const feed = isActiveTab() ? $('bubbleFeed') : null;
+    if (!feed) return showToast(msg);
+    const wait = feed.querySelector('.bubble-wait');
+    if (wait) wait.remove();
+    feed.appendChild(el('div', {cls: 'bubble right shoutout', text: msg}));
+    if (feed.parentElement) feed.parentElement.scrollTo({top: feed.parentElement.scrollHeight, behavior: 'smooth'});
+  }
+
   return {
     load,
     popDue,
+    pushShoutout,
     get info() { return data; },
     get shown() { return shown; },
   };
@@ -224,7 +239,7 @@ function renderPlayingNow(active) {
     el('div', {cls: 'vh1-hdr'}, el('span', {text: 'INSIGHTFUL NUGGETS'})),
     el('div', {id: 'bubbleFeed', cls: 'bubble-feed'},
       nuggets.shown.length
-        ? nuggets.shown.map(b => el('div', {cls: 'bubble ' + b.side, text: b.text}))
+        ? nuggets.shown.map(b => el('div', {cls: 'bubble ' + b.side + (b.shoutout ? ' shoutout' : ''), text: b.text}))
         : el('div', {cls: 'bubble-wait', text: info ? 'Listening… first insight popping up shortly.' : 'Gathering track insights…'}),
     ),
   );
@@ -554,6 +569,8 @@ function connectWS() {
           } catch {}
         }
       }
+    } else if (msg.type === 'shoutout') {
+      nuggets.pushShoutout(msg.text || '', msg.sender || 'Remote');
     }
   };
   ws.onclose = () => { wsBadge.textContent = 'Reconnecting...'; setTimeout(connectWS, 2000); };

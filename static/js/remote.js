@@ -318,6 +318,30 @@ async function proposeQueueClear() {
   }
 }
 
+async function sendShoutout() {
+  const input = $('shoutoutInput');
+  const fromInput = $('shoutoutFrom');
+  if (!input) return;
+  const text = (input.value || '').trim();
+  if (!text) return;
+  const sender = ((fromInput && fromInput.value) || 'Remote').trim() || 'Remote';
+  try {
+    const r = await fetch('/car/api/shoutout' + tokQ, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({text, sender}),
+    });
+    if (!r.ok) {
+      const d = await r.json().catch(() => ({}));
+      return showToast(d.detail || 'Could not send shoutout');
+    }
+    input.value = '';
+    showToast('Shoutout sent to player screens');
+  } catch (e) {
+    showToast('Shoutout failed: ' + e.message);
+  }
+}
+
 async function playPayload(payload) {
   const isNow = payload.mode === 'play_now';
   const wasEmpty = !(curState.override_track || curState.current_track);
