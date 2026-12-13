@@ -138,6 +138,7 @@ window.plexcastDiag = () => liveStream.diag({
   streamGen: curStreamGen,
   trackStartStreamMs,
   estimatedPosMs: getEstimatedPosMs(),
+  serverFft: typeof isServerFftActive === 'function' ? isServerFftActive() : false,
 });
 
 function getEstimatedPosMs() {
@@ -516,10 +517,16 @@ async function toggleFullscreen() {
 function connectWS() {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   ws = new WebSocket(`${proto}//${location.host}/car/ws${tokQ}${tokQ ? '&' : '?'}role=player`);
+  ws.binaryType = 'arraybuffer';
   ws.onopen = () => {
     wsBadge.textContent = 'Live';
+    if (typeof syncServerFftSub === 'function') syncServerFftSub();
   };
   ws.onmessage = (e) => {
+    if (e.data instanceof ArrayBuffer) {
+      if (typeof onServerFftFrame === 'function') onServerFftFrame(e.data);
+      return;
+    }
     const msg = JSON.parse(e.data);
     if (msg.type === 'state') {
       render(msg.state);
