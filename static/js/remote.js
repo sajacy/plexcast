@@ -248,7 +248,6 @@ function switchTab(tab) {
   $$('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
   contentEl.scrollTop = 0;
   if (tab === 'home') loadHome();
-  else if (tab === 'shoutouts') loadShoutoutView();
   else loadBrowse(tab);
 }
 
@@ -325,11 +324,8 @@ async function sendShoutout() {
   if (!input) return;
   const text = (input.value || '').trim();
   if (!text) return;
-  let sender = (fromInput && fromInput.value) || 'Remote';
-  if (!sender) {
-    sender = localStorage.getItem('plexcast_shoutout_from') || 'Remote';
-  }
-  sender = sender.trim() || 'Remote';
+  const typedFrom = (fromInput && fromInput.value || '').trim();
+  const sender = typedFrom || (localStorage.getItem('plexcast_shoutout_from') || 'Remote').trim() || 'Remote';
   localStorage.setItem('plexcast_shoutout_from', sender);
   try {
     const r = await fetch('/car/api/shoutout' + tokQ, {
@@ -396,15 +392,23 @@ async function loadHome() {
   mount(contentEl, shelves.length ? shelves : el('div', {cls: 'empty', text: 'No shelves found.'}));
 }
 
-function loadShoutoutView() {
+const shoutoutInputStyle = 'width:100%;height:42px;margin-bottom:10px;background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:0 12px;color:var(--txt);font-family:var(--font);font-size:14px;outline:none;';
+
+function openShoutoutView() {
+  inHistoryView = false;
+  inQueueView = false;
+  contentEl.scrollTop = 0;
   const savedFrom = localStorage.getItem('plexcast_shoutout_from') || '';
-  mount(contentEl, el('div', {cls: 'shelf-title', text: 'Shoutout to Player Screens'},
+  mount(contentEl, el('div', {cls: 'detail-wrap'},
+    el('button', {cls: 'detail-back', html: `${icon('back', 'ic sm')} Back`, onclick: () => switchTab(activeTab)}),
+    el('div', {cls: 'shelf-title', style: {padding: '0 0 6px'}, text: 'Shoutout to Player Screens'}),
+    el('div', {cls: 'detail-sub', style: {marginBottom: '14px'}, text: 'Send a quick message to the Playing Now nuggets feed on connected car and home screens.'}),
     el('input', {
       id: 'shoutoutFrom',
       type: 'text',
       maxlength: '32',
       placeholder: 'From (e.g. Car 1)',
-      style: 'width:100%;height:42px;margin-bottom:10px;background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:0 12px;color:var(--txt);font-family:var(--font);font-size:14px;outline:none;',
+      style: shoutoutInputStyle,
       value: savedFrom,
     }),
     el('input', {
@@ -412,11 +416,11 @@ function loadShoutoutView() {
       type: 'text',
       maxlength: '180',
       placeholder: 'Message (e.g. Coffee stop at exit 42?)',
-      style: 'width:100%;height:42px;margin-bottom:10px;background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:0 12px;color:var(--txt);font-family:var(--font);font-size:14px;outline:none;',
+      style: shoutoutInputStyle,
     }),
     el('button', {
       cls: 'btn-primary',
-      onclick: 'sendShoutout()',
+      onclick: sendShoutout,
       text: 'Send Shoutout',
     }),
   ));
