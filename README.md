@@ -20,7 +20,7 @@ Self-hosted **Plex music player for in-car & kiosk browsers (Tesla MCU2+, Nest H
 - **Native Car Integration** — `MediaSession` metadata and steering-wheel controls
 - **Playing Now + Insightful Nuggets** — Artwork, audio source pill, album notes, and timed trivia bubbles via pluggable LLM providers (`gemini`, `openrouter`, `claude`, `ollama`, or fallback chains)
 - **Queue-First Playback & Auto-Radio** — Taps append to the queue (auto-starting when idle), with per-song Play Now, immediate History playback, and remote queue removal/clear
-- **11-Mode Canvas 2D Visualizer Drawer** — Efficient rendering built for low-power embedded browsers (`WINAMP`, `SCOPE`, `VU`, `MIRROR`, `RADIAL`, `WARP`, `XY`, `TERRAIN`, `RADAR`, `RIPPLES`, `OUTRUN`)
+- **11-Mode Canvas 2D Visualizer Drawer** — Efficient rendering built for low-power embedded browsers, with automatic opt-in server-side FFT fallback for TVs/kiosks (`WINAMP`, `SCOPE`, `VU`, `MIRROR`, `RADIAL`, `WARP`, `XY`, `TERRAIN`, `RADAR`, `RIPPLES`, `OUTRUN`)
 - **Mobile & Embedded Remote (`/car/remote`)** — Plex shelves, grouped search, `Queue All` / `Queue All Shuffled`, queue/history views, and on-device QR scanner
 - **QR + WebAuthn Passkey Auth** — Rotating QR codes, Face ID / Touch ID approval over LAN/VPN, `HttpOnly` session cookies, zero Plex token exposure
 
@@ -94,6 +94,7 @@ See [config.example.env](config.example.env) for optional settings (`LAN_PREFIXE
 | --- | --- | --- | --- |
 | **2021 Tesla Model Y** — MCU2 (Intel Atom) | Dell OptiPlex 7090 (i7-11700T, Proxmox LXC) | Live WebM/Opus `112k`, steering-wheel controls, native media display | Daily driven |
 | **Google Nest Hub Max** — HA Lovelace Cast | Dell OptiPlex 7090 (i7-11700T) | Touch UI + synced Opus audio | Tested |
+| **LG webOS TV** — Built-in Browser | Dell OptiPlex 7090 (i7-11700T) | WebM/Opus + opt-in server-side FFT visualizers | Tested |
 | **Tesla MCU3 (Ryzen) / Rivian / Android Automotive** | *Your server here* | WebM/Opus + MediaSession | **Testers wanted — open an Issue/PR!** |
 
 ---
@@ -114,6 +115,7 @@ plexcast/
   config.py                 # Environment settings & constants
   auth.py                   # LAN/VPN checks, QR pairing & WebAuthn Passkeys
   assets.py                 # Static cache-busting, HTML rendering & visualizer bundle
+  fft.py                    # Opt-in server-side FFT & stereo waveform analyzer
   streamer.py               # ClientHub (WS room), AudioBelt (WebM/Opus ffmpeg) & HubState (deck)
   routes/
     __init__.py             # FastAPI app factory & static page wiring
@@ -142,7 +144,6 @@ tests/
 ## Known Issues
 
 - **HTTP/3 (QUIC) 5-minute stream drops behind Caddy:** Older Caddy releases (e.g. `2.6.2`) or short firewall UDP state timeouts can cancel long-lived `/car/stream/*` responses around ~5 minutes (`H3_REQUEST_CANCELLED`). Staying on HTTP/2 (`protocols h1 h2`) with `flush_interval -1` avoids this; if you need HTTP/3, use Caddy `2.11+` with `write_idle -1s` and `read_timeout 0` / `write_timeout 0` on `/car/stream/*`.
-- **LG webOS TV visualizers:** LG webOS's built-in browser routes `<audio>` through `external_arc`, which can starve Web Audio `AnalyserNode` FFT data (tracked in [#10](https://github.com/sajacy/plexcast/issues/10)).
 
 ## License
 

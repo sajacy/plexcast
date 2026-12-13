@@ -96,13 +96,15 @@ def make_control_router(auth: AuthManager, hub: HubState, provider: PlexClient) 
         )
 
     @router.websocket("/car/ws")
-    async def websocket_endpoint(ws: WebSocket, token: str = "", role: str = "") -> None:
+    async def websocket_endpoint(ws: WebSocket, token: str = "", role: str = "", fft: int = 0) -> None:
         host = ws.client.host if ws.client else ""
         if not auth.has_valid_session(ws.cookies, ws.headers, host, token):
             await ws.close(code=4401)
             return
         await ws.accept()
         hub.room.clients.add(ws)
+        if fft:
+            hub.room.fft_subs.add(ws)
         is_player = role == "player"
         if is_player:
             hub.room.players.add(ws)
@@ -139,6 +141,11 @@ def make_control_router(auth: AuthManager, hub: HubState, provider: PlexClient) 
                         int(msg.get("index", 0) or 0),
                         int(msg.get("position_ms", 0) or 0),
                     )
+                elif kind == "fft_sub":
+                    if msg.get("enabled"):
+                        hub.room.fft_subs.add(ws)
+                    else:
+                        hub.room.fft_subs.discard(ws)
                 elif kind == "player_error":
                     logger.warning(
                         "Player audio event: event=%s code=%s msg=%s gen=%s",
@@ -150,9 +157,8 @@ def make_control_router(auth: AuthManager, hub: HubState, provider: PlexClient) 
         except WebSocketDisconnect:
             pass
         finally:
-            hub.room.clients.discard(ws)
+            hub.room.discard(ws)
             if is_player:
-                hub.room.players.discard(ws)
                 await hub.broadcast()
 
     return router

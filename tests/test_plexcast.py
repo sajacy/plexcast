@@ -1002,5 +1002,71 @@ class InsightsProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("Album" in b for b in bubbles))
 
 
+class ServerFftTests(unittest.IsolatedAsyncioTestCase):
+    def test_fft_analyzer_packs_binary_frames_and_detects_tone(self) -> None:
+        import math
+        import struct
+        from plexcast.fft import FRAME_BYTES, NUM_BARS, SAMPLE_RATE, WAVE_LEN, FftAnalyzer
+
+        an = FftAnalyzer()
+        # 100ms of silence -> zero bars and centered (128) stereo waveforms
+        silent = an.analyze_pcm(b"\x00" * (4800 * 4), belt_ms=1000)
+        self.assertEqual(len(silent), 2)
+        self.assertTrue(all(len(f) == FRAME_BYTES for f in silent))
+        ts0, ts1 = struct.unpack("<I", silent[0][:4])[0], struct.unpack("<I", silent[1][:4])[0]
+        self.assertLess(ts0, ts1)
+        self.assertEqual(max(silent[1][4 : 4 + NUM_BARS]), 0)
+        self.assertTrue(all(b == 128 for b in silent[1][4 + NUM_BARS :]))
+
+        # 100ms of 1000 Hz stereo sine -> strong peak around bar 24 and active L/R waveform
+        buf = bytearray()
+        for i in range(4800):
+            v = int(16000 * math.sin(2.0 * math.pi * 1000.0 * i / SAMPLE_RATE))
+            buf += struct.pack("<hh", v, v)
+        pcm = bytes(buf)
+        for _ in range(4):
+            frames = an.analyze_pcm(pcm, belt_ms=5000)
+        bars = list(frames[-1][4 : 4 + NUM_BARS])
+        peak_bar = max(range(NUM_BARS), key=lambda i: bars[i])
+        self.assertGreater(bars[peak_bar], 150)
+        self.assertTrue(20 <= peak_bar <= 28, f"Expected 1kHz peak near bar 24, got {peak_bar}")
+        wave_l = list(frames[-1][4 + NUM_BARS : 4 + NUM_BARS + WAVE_LEN])
+        self.assertGreater(max(wave_l) - min(wave_l), 80)
+
+        an.reset()
+        self.assertEqual(max(an.analyze_pcm(b"\x00" * (4800 * 4), belt_ms=200)[0][4 : 4 + NUM_BARS]), 0)
+
+    async def test_client_hub_send_fft_is_opt_in_and_prunes_dead(self) -> None:
+        from plexcast.streamer import ClientHub
+
+        room = ClientHub()
+        received: list[bytes] = []
+        non_sub_received: list[bytes] = []
+
+        class _GoodWS:
+            def __init__(self, sink: list[bytes]) -> None:
+                self.sink = sink
+
+            async def send_bytes(self, data: bytes) -> None:
+                self.sink.append(data)
+
+        class _DeadWS:
+            async def send_bytes(self, _data: bytes) -> None:
+                raise RuntimeError("socket closed")
+
+        sub = _GoodWS(received)
+        other = _GoodWS(non_sub_received)
+        dead = _DeadWS()
+        room.clients.update({sub, other, dead})  # type: ignore[arg-type]
+        room.fft_subs.update({sub, dead})  # type: ignore[arg-type]
+
+        await room.send_fft([b"frame1", b"frame2"])
+
+        self.assertEqual(received, [b"frame1", b"frame2"])
+        self.assertEqual(non_sub_received, [])
+        self.assertNotIn(dead, room.fft_subs)
+        self.assertNotIn(dead, room.clients)
+
+
 if __name__ == "__main__":
     unittest.main()

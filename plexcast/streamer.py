@@ -18,6 +18,7 @@ from typing import Any
 from fastapi import WebSocket
 
 from plexcast.config import Settings, logger
+from plexcast.fft import FftAnalyzer
 from plexcast.providers.base import MusicProvider
 
 PCM_RATE_BPS = 192000                                 # 48kHz * 2ch * 2B (s16le)
@@ -45,14 +46,24 @@ async def _kill_proc(proc: asyncio.subprocess.Process | None) -> None:
 
 @dataclass
 class ClientHub:
-    """WebSocket room managing connected players and remotes."""
+    """WebSocket room managing connected players, remotes, and opt-in FFT subscribers."""
 
     clients: set[WebSocket] = field(default_factory=set)
     players: set[WebSocket] = field(default_factory=set)
+    fft_subs: set[WebSocket] = field(default_factory=set)
 
     @property
     def has_player(self) -> bool:
         return bool(self.players)
+
+    @property
+    def has_fft_subs(self) -> bool:
+        return bool(self.fft_subs)
+
+    def discard(self, ws: WebSocket) -> None:
+        self.clients.discard(ws)
+        self.players.discard(ws)
+        self.fft_subs.discard(ws)
 
     async def send_all(self, msg: dict[str, Any]) -> None:
         if not self.clients:
@@ -66,8 +77,21 @@ class ClientHub:
                 logger.debug("Dropping dead WebSocket client: %s", exc)
                 dead.append(ws)
         for ws in dead:
-            self.clients.discard(ws)
-            self.players.discard(ws)
+            self.discard(ws)
+
+    async def send_fft(self, frames: list[bytes]) -> None:
+        if not self.fft_subs or not frames:
+            return
+        dead: list[WebSocket] = []
+        for ws in list(self.fft_subs):
+            try:
+                for frame in frames:
+                    await ws.send_bytes(frame)
+            except Exception as exc:
+                logger.debug("Dropping dead FFT WebSocket client: %s", exc)
+                dead.append(ws)
+        for ws in dead:
+            self.discard(ws)
 
 
 @dataclass
@@ -242,6 +266,7 @@ class HubState:
 
     def __post_init__(self) -> None:
         self.belt = AudioBelt(bitrate=self.cfg.stream_bitrate)
+        self.fft = FftAnalyzer()
         self.data["history"] = self._load_history()
 
     def _load_history(self) -> list[dict[str, Any]]:
@@ -333,6 +358,7 @@ class HubState:
         self.data["stream_gen"] = int(self.data.get("stream_gen", 0)) + 1
         self.data["stream_audio_ms"] = 0
         self.data["track_start_stream_ms"] = -int(self.data.get("track_offset_ms", 0) or 0)
+        self.fft.reset()
         self.belt.reset_nowait()
         if self.active_decoder and self.active_decoder.returncode is None:
             try:
@@ -688,6 +714,8 @@ class HubState:
                             await self.broadcast_heartbeat(start_ms)
                         self.data["stream_audio_ms"] = await self.belt.write_pcm(pcm)
                         pcm_bytes += len(pcm)
+                        if self.room.has_fft_subs:
+                            await self.room.send_fft(self.fft.analyze_pcm(pcm, self.data["stream_audio_ms"]))
 
                         audio_ms = (pcm_bytes * 1000) / float(PCM_RATE_BPS)
                         if burst_ms and audio_ms >= burst_ms:

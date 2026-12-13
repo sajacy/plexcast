@@ -1,7 +1,11 @@
-/* Shared audio analyser (mono + true stereo), 30 FPS canvas loop, and visualizer plugin registry. */
+/* Shared audio analyser (local Web Audio + opt-in belt-synced server FFT fallback), 30 FPS canvas loop, and visualizer plugin registry. */
 
 const NUM_BARS = 48;
 const VIZ_KEY = 'plexcast_viz_mode';
+const SERVER_FFT_WAVE_LEN = 256;
+const SERVER_FFT_FRAME_BYTES = 4 + NUM_BARS + SERVER_FFT_WAVE_LEN * 2;
+const SERVER_FFT_MAX_QUEUE = 80;       // ~4s of 20 FPS frames for MSE speaker-sync delay
+const ZERO_ANALYSER_THRESHOLD = 20;    // ~0.7s of all-zero local FFT triggers server FFT fallback
 
 const vizRegistry = Object.create(null);
 let vizMode = localStorage.getItem(VIZ_KEY) || 'winamp';
@@ -10,14 +14,96 @@ let analyser = null;
 let analyserL = null;
 let analyserR = null;
 let freqBuf = null;
-let waveBuf = null;
-let waveBufL = null;
-let waveBufR = null;
+let waveBuf = new Uint8Array(SERVER_FFT_WAVE_LEN).fill(128);
+let waveBufL = new Uint8Array(SERVER_FFT_WAVE_LEN).fill(128);
+let waveBufR = new Uint8Array(SERVER_FFT_WAVE_LEN).fill(128);
 let specLUT = null;
 const barValues = new Uint16Array(NUM_BARS);
 let vizOpen = false;
 let vizRaf = null;
 let lastVizFrame = 0;
+
+/* --- Opt-in Server FFT Consumer (LG webOS / external_arc fallback) --- */
+const serverFft = (() => {
+  const force = typeof location !== 'undefined' && new URLSearchParams(location.search).get('fft') === '1';
+  let active = force;
+  let subscribed = false;
+  let zeroFrames = 0;
+  let frames = [];
+
+  const sendSub = (want) => {
+    if (typeof wsSend !== 'function') return;
+    subscribed = want;
+    wsSend({type: 'fft_sub', enabled: want});
+  };
+
+  function syncSub() {
+    if (active && vizOpen) sendSub(true);
+    else if (subscribed) sendSub(false);
+  }
+
+  function pushFrame(buf) {
+    if (!buf || buf.byteLength < SERVER_FFT_FRAME_BYTES) return;
+    const beltMs = new DataView(buf).getUint32(0, true);
+    // Reset buffer if stream belt jumped backward (track change / reconnect)
+    if (frames.length && beltMs + 500 < frames[frames.length - 1].beltMs) frames = [];
+    frames.push({
+      beltMs,
+      bars: new Uint8Array(buf, 4, NUM_BARS),
+      waveL: new Uint8Array(buf, 4 + NUM_BARS, SERVER_FFT_WAVE_LEN),
+      waveR: new Uint8Array(buf, 4 + NUM_BARS + SERVER_FFT_WAVE_LEN, SERVER_FFT_WAVE_LEN),
+    });
+    if (frames.length > SERVER_FFT_MAX_QUEUE) frames.splice(0, frames.length - SERVER_FFT_MAX_QUEUE);
+  }
+
+  function pickFrame() {
+    if (!frames.length) return null;
+    const speakerMs = typeof audio !== 'undefined' && Number.isFinite(audio.currentTime) ? audio.currentTime * 1000 : 0;
+    if (speakerMs > 0) {
+      while (frames.length > 1 && frames[0].beltMs < speakerMs - 120) frames.shift();
+      // If frames align with the monotonic belt clock, pick the frame closest to speakerMs
+      if (Math.abs(frames[0].beltMs - speakerMs) < 10000) {
+        let best = frames[0];
+        let bestErr = Math.abs(best.beltMs - speakerMs);
+        for (let i = 1; i < frames.length; i++) {
+          const err = Math.abs(frames[i].beltMs - speakerMs);
+          if (err < bestErr) { best = frames[i]; bestErr = err; }
+          else break;
+        }
+        return best;
+      }
+    }
+    return frames[frames.length - 1];
+  }
+
+  function noteLocalResult(hadSignal) {
+    if (active) return;
+    if (hadSignal) { zeroFrames = 0; return; }
+    if (typeof audio !== 'undefined' && !audio.paused && audio.readyState >= 3) {
+      zeroFrames++;
+      if (zeroFrames >= ZERO_ANALYSER_THRESHOLD) {
+        active = true;
+        syncSub();
+      }
+    }
+  }
+
+  return {
+    get active() { return active; },
+    pushFrame,
+    pickFrame,
+    noteLocalResult,
+    syncSub,
+    onDrawerToggle(open) {
+      if (!open) { frames = []; zeroFrames = 0; }
+      syncSub();
+    },
+  };
+})();
+
+function onServerFftFrame(buf) { serverFft.pushFrame(buf); }
+function syncServerFftSub() { serverFft.syncSub(); }
+function isServerFftActive() { return serverFft.active; }
 
 // Single reused plugin context (mutated in-place, zero per-frame allocations)
 const vizCtx = {
@@ -134,10 +220,36 @@ function ensureAudioAnalyser() {
   }
 }
 
+function copyWave(src, dst) {
+  const n = dst.length;
+  const m = src.length;
+  if (n === m) { dst.set(src); return; }
+  const scale = (m - 1) / Math.max(1, n - 1);
+  for (let i = 0; i < n; i++) {
+    const pos = i * scale;
+    const j = pos | 0;
+    const f = pos - j;
+    const a = src[j];
+    const b = j + 1 < m ? src[j + 1] : a;
+    dst[i] = (a + (b - a) * f + 0.5) | 0;
+  }
+}
+
 function sampleFreqBars() {
-  if (analyser && freqBuf && specLUT && !audio.paused) {
+  if (audio.paused) { barValues.fill(0); return; }
+  if (serverFft.active) {
+    const f = serverFft.pickFrame();
+    if (f) {
+      for (let i = 0; i < NUM_BARS; i++) barValues[i] = f.bars[i];
+    } else {
+      barValues.fill(0);
+    }
+    return;
+  }
+  if (analyser && freqBuf && specLUT) {
     analyser.getByteFrequencyData(freqBuf);
     const {startBins, endBins, gains} = specLUT;
+    let maxBar = 0;
     for (let i = 0; i < NUM_BARS; i++) {
       let peak = 0;
       const end = endBins[i];
@@ -145,28 +257,80 @@ function sampleFreqBars() {
         if (freqBuf[b] > peak) peak = freqBuf[b];
       }
       const scaled = (peak * gains[i]) | 0;
-      barValues[i] = scaled > 255 ? 255 : scaled;
+      const clamped = scaled > 255 ? 255 : scaled;
+      barValues[i] = clamped;
+      if (clamped > maxBar) maxBar = clamped;
     }
+    serverFft.noteLocalResult(maxBar > 0);
   } else {
     barValues.fill(0);
+    serverFft.noteLocalResult(false);
   }
 }
 
 function sampleWave() {
-  if (analyser && waveBuf && !audio.paused) {
+  if (audio.paused) { if (waveBuf) waveBuf.fill(128); return; }
+  if (serverFft.active) {
+    const f = serverFft.pickFrame();
+    if (f && waveBuf) {
+      const n = waveBuf.length;
+      const m = f.waveL.length;
+      const scale = (m - 1) / Math.max(1, n - 1);
+      for (let i = 0; i < n; i++) {
+        const pos = i * scale;
+        const j = pos | 0;
+        const t = pos - j;
+        const a = (f.waveL[j] + f.waveR[j]) * 0.5;
+        const b = j + 1 < m ? (f.waveL[j + 1] + f.waveR[j + 1]) * 0.5 : a;
+        waveBuf[i] = (a + (b - a) * t + 0.5) | 0;
+      }
+    } else if (waveBuf) {
+      waveBuf.fill(128);
+    }
+    return;
+  }
+  if (analyser && waveBuf) {
     analyser.getByteTimeDomainData(waveBuf);
+    let active = false;
+    for (let i = 0; i < waveBuf.length; i += 8) {
+      if (waveBuf[i] !== 128) { active = true; break; }
+    }
+    serverFft.noteLocalResult(active);
   } else if (waveBuf) {
     waveBuf.fill(128);
+    serverFft.noteLocalResult(false);
   }
 }
 
 function sampleStereoWave() {
-  if (analyserL && analyserR && waveBufL && waveBufR && !audio.paused) {
+  if (audio.paused) {
+    if (waveBufL) waveBufL.fill(128);
+    if (waveBufR) waveBufR.fill(128);
+    return;
+  }
+  if (serverFft.active) {
+    const f = serverFft.pickFrame();
+    if (f) {
+      if (waveBufL) copyWave(f.waveL, waveBufL);
+      if (waveBufR) copyWave(f.waveR, waveBufR);
+    } else {
+      if (waveBufL) waveBufL.fill(128);
+      if (waveBufR) waveBufR.fill(128);
+    }
+    return;
+  }
+  if (analyserL && analyserR && waveBufL && waveBufR) {
     analyserL.getByteTimeDomainData(waveBufL);
     analyserR.getByteTimeDomainData(waveBufR);
+    let active = false;
+    for (let i = 0; i < waveBufL.length; i += 8) {
+      if (waveBufL[i] !== 128 || waveBufR[i] !== 128) { active = true; break; }
+    }
+    serverFft.noteLocalResult(active);
   } else {
     if (waveBufL) waveBufL.fill(128);
     if (waveBufR) waveBufR.fill(128);
+    serverFft.noteLocalResult(false);
   }
 }
 
@@ -219,8 +383,9 @@ function toggleVizDrawer() {
   vizDrawer.classList.toggle('open', vizOpen);
   vizDrawer.setAttribute('aria-hidden', vizOpen ? 'false' : 'true');
   npArtBtn.classList.toggle('drawer-open', vizOpen);
+  serverFft.onDrawerToggle(vizOpen);
   if (vizOpen) {
-    ensureAudioAnalyser();
+    if (!serverFft.active) ensureAudioAnalyser();
     setTimeout(() => {
       resizeSpecCanvas();
       const active = vizRegistry[vizMode];
