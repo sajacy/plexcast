@@ -1,0 +1,21 @@
+# Ready-to-use Caddy config for Docker Compose (`docker compose --profile caddy up -d`)
+# Reads RP_ID from .env automatically.
+{
+    servers {
+        protocols h1 h2
+    }
+}
+
+{$RP_ID} {
+    tls {
+        key_type rsa2048
+    }
+    handle /car/stream/* {
+        reverse_proxy plexcast:8090 {
+            flush_interval -1
+        }
+    }
+    handle /car/* {
+        reverse_proxy plexcast:8090
+    }
+}
