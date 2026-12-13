@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>PlexCast — Self-Hosted Plex Music for In-Car Browsers</title>
-<meta name="description" content="A lightweight, self-hosted Plex music player for Tesla & in-car browsers with a mobile remote, Face ID QR pairing, continuous Ogg/Opus streaming, and 11 Atom-friendly visualizers.">
+<meta name="description" content="A lightweight, self-hosted Plex music player for Tesla & in-car browsers with a mobile remote, Face ID QR pairing, continuous WebM/Opus streaming, and 11 lightweight visualizers.">
 <link rel="icon" type="image/x-icon" href="favicon.ico">
 <link rel="icon" type="image/png" href="favicon.png">
 <style>
@@ -238,6 +238,15 @@
     width: 100%;
     height: auto;
   }
+  .shot-frame img.mobile {
+    width: auto;
+    max-width: 100%;
+    max-height: 640px;
+    margin: 18px auto;
+    border-radius: 20px;
+    border: 1px solid var(--border);
+    box-shadow: 0 14px 40px rgba(0, 0, 0, 0.55);
+  }
   .shot-frame img.active { display: block; }
   .shot-caption {
     margin-top: 12px;
@@ -459,7 +468,7 @@
     <div class="eyebrow"><span class="dot"></span> Self-Hosted In-Car Music · Open Source</div>
     <h1>Your own <span class="grad">Plex radio station</span> built for a Tesla browser.</h1>
     <p class="lead">
-      I just wanted a better way to play my home Plex music library in my Tesla. Along the way, it turned into a Icecast-style Ogg/Opus multicast, a Spotify-style phone remote, with passkey QR pairing, VH1-style trivia bubbles, and fun WinAmp style visualizers.
+      I just wanted a better way to play my home Plex music library in my Tesla. Along the way, it turned into a continuous WebM/Opus radio broadcast, a Spotify-style phone remote, with passkey QR pairing, VH1-style trivia bubbles, and fun WinAmp style visualizers.
     </p>
     <div class="cta-row">
       <a class="btn-pill primary" href="#getting-started">Get Started in 5 Min</a>
@@ -472,17 +481,19 @@
         <button class="shot-tab active" data-shot="playing-now">Playing Now + Nuggets</button>
         <button class="shot-tab" data-shot="visualizer">11-Mode Visualizer Drawer</button>
         <button class="shot-tab" data-shot="queue">Car-Friendly Queue</button>
-        <button class="shot-tab" data-shot="remote">Embedded / Mobile Remote</button>
+        <button class="shot-tab" data-shot="remote">Mobile Remote</button>
+        <button class="shot-tab" data-shot="pairing">QR + Face ID Pairing</button>
       </div>
       <div class="shot-frame">
         <img id="shot-playing-now" class="active" src="screenshots/playing-now.png" alt="PlexCast Playing Now tab with cover art, audio source pill, and Insightful Nuggets bubbles">
         <img id="shot-visualizer" src="screenshots/visualizer.png" alt="PlexCast slide-up visualizer drawer in Outrun synthwave mode">
         <img id="shot-queue" src="screenshots/queue.png" alt="PlexCast Queue tab with tappable upcoming tracks">
-        <img id="shot-remote" src="screenshots/remote.png" alt="PlexCast Remote view with shelves, search bar, and tabs">
+        <img id="shot-remote" class="mobile" src="screenshots/remote.png" alt="PlexCast Mobile Remote with shelves, search bar, and mini player">
+        <img id="shot-pairing" class="mobile" src="screenshots/pairing.png" alt="PlexCast Pair to Tesla screen with QR scanner and Face ID Passkey">
       </div>
       <div class="shot-caption">
         <span id="shotCaptionText"><strong>Playing Now:</strong> Centered artwork, source bitrate badge, album bio, and VH1-style Insightful Nuggets (pluggable LLM providers: Gemini, OpenRouter, Claude, or Ollama).</span>
-        <span>Captured live at 1280&times;800 · Dark Mode</span>
+        <span>Captured live · Dark Mode</span>
       </div>
     </div>
   </div>
@@ -592,15 +603,18 @@ OLLAMA_MODEL=qwen2.5:3b</code></pre>
         <h3>1. Expose HTTPS with an RSA 2048 Cert</h3>
         <p>
           Point a domain (e.g. DuckDNS or your own DNS) at your home WAN IP and port-forward <code>443</code> to a reverse proxy.
-          Older embedded Chromium browsers (including Tesla's) reject Let's Encrypt's 4-cert ECDSA chain—forcing <strong>RSA 2048</strong> solves *"Connection is not secure"* instantly:
+          Older embedded Chromium browsers (including Tesla's) reject Let's Encrypt's 4-cert ECDSA chain—forcing <strong>RSA 2048</strong> solves <em>"Connection is not secure"</em>, while <code>protocols h1 h2</code> avoids 5-minute HTTP/3 (QUIC) stream drops and <code>flush_interval -1</code> keeps live audio unbuffered:
         </p>
-        <pre style="margin-top:12px;"><code>music.example.com {
-    tls {
-        key_type rsa2048
+        <pre style="margin-top:12px;"><code>{
+    servers { protocols h1 h2 }
+}
+
+music.example.com {
+    tls { key_type rsa2048 }
+    handle /car/stream/* {
+        reverse_proxy 127.0.0.1:8090 { flush_interval -1 }
     }
-    handle /car/* {
-        reverse_proxy 127.0.0.1:8090
-    }
+    handle /car/* { reverse_proxy 127.0.0.1:8090 }
 }</code></pre>
       </div>
       <div class="card">
@@ -623,7 +637,7 @@ OLLAMA_MODEL=qwen2.5:3b</code></pre>
   <div class="wrap">
     <h2>System Architecture</h2>
     <p class="section-sub">
-      Why an Icecast-style continuous Ogg/Opus stream instead of normal HTML5 track-by-track MP3s? Because when you minimize the Tesla browser to check navigation, Chromium suspends JS timers—so track 1 finishes and silence ensues. With a single server-side <code>ffmpeg</code> Opus radio stream, audio keeps playing and advancing tracks even in the background.
+      Why a continuous WebM/Opus MSE stream instead of normal HTML5 track-by-track MP3s? Because when you minimize the Tesla browser to check navigation, Chromium suspends JS timers—so track 1 finishes and silence ensues. With a single server-side <code>ffmpeg</code> Opus radio stream, audio keeps playing, stays in sync, and advances tracks even in the background.
     </p>
 
     <div class="arch-box">
@@ -645,7 +659,7 @@ OLLAMA_MODEL=qwen2.5:3b</code></pre>
         <rect x="16" y="32" width="248" height="106" rx="12" fill="#131a26" stroke="#00d4ff" stroke-width="1.5"/>
         <text x="32" y="58" fill="#00d4ff" font-size="12" font-weight="800" font-family="Inter, sans-serif">CAR PLAYER (/car/player)</text>
         <text x="32" y="80" fill="#f2f5f9" font-size="12" font-family="Inter, sans-serif">Tesla Browser (Cellular / HTTPS)</text>
-        <text x="32" y="99" fill="#94a3b8" font-size="11.5" font-family="Inter, sans-serif">• Single &lt;audio&gt; Ogg/Opus stream</text>
+        <text x="32" y="99" fill="#94a3b8" font-size="11.5" font-family="Inter, sans-serif">• Single &lt;audio&gt; WebM/Opus MSE stream</text>
         <text x="32" y="117" fill="#94a3b8" font-size="11.5" font-family="Inter, sans-serif">• MediaSession + 11 Canvas visualizers</text>
 
         <!-- Mobile Remote -->
@@ -661,7 +675,7 @@ OLLAMA_MODEL=qwen2.5:3b</code></pre>
         <text x="368" y="102" fill="#00d4ff" font-size="11.5" font-family="Inter, sans-serif">Caddy RSA-2048 &rarr; :8090</text>
         <text x="368" y="128" fill="#94a3b8" font-size="11.5" font-family="Inter, sans-serif">• WebAuthn Passkey + QR Auth</text>
         <text x="368" y="148" fill="#94a3b8" font-size="11.5" font-family="Inter, sans-serif">• WebSocket /car/ws state sync</text>
-        <text x="368" y="168" fill="#94a3b8" font-size="11.5" font-family="Inter, sans-serif">• ffmpeg Ogg/Opus live pipeline</text>
+        <text x="368" y="168" fill="#94a3b8" font-size="11.5" font-family="Inter, sans-serif">• ffmpeg WebM/Opus live pipeline</text>
         <text x="368" y="188" fill="#94a3b8" font-size="11.5" font-family="Inter, sans-serif">• Auto-Radio (last 10 tracks)</text>
         <text x="368" y="208" fill="#94a3b8" font-size="11.5" font-family="Inter, sans-serif">• Artwork proxy (no token leak)</text>
         <text x="368" y="232" fill="#1ed760" font-size="11.5" font-family="Inter, sans-serif">HttpOnly car_session cookie</text>
@@ -694,7 +708,7 @@ OLLAMA_MODEL=qwen2.5:3b</code></pre>
       <div class="card">
         <h3>Player &amp; Visualizers</h3>
         <p>
-          Designed for big car-friendly taps: <strong>Playing Now</strong>, <strong>Queue</strong>, and <strong>100-track History</strong> tabs, an embedded <strong>Remote</strong> toggle, automatic Day/Night theme, and a slide-up visualizer drawer capped at 30 FPS with precomputed LUTs so Intel Atom stays cool.
+          Designed for big car-friendly taps: <strong>Playing Now</strong>, <strong>Queue</strong>, and <strong>100-track History</strong> tabs, an embedded <strong>Remote</strong> toggle, automatic Day/Night theme, and a slide-up visualizer drawer built for efficient rendering on low-power displays.
         </p>
       </div>
       <div class="card">
@@ -717,7 +731,7 @@ OLLAMA_MODEL=qwen2.5:3b</code></pre>
   <div class="wrap">
     <h2>Beyond One Car: Synced Caravans &amp; Private Radio</h2>
     <p class="section-sub">
-      Because PlexCast broadcasts a single server-side PCM &rarr; Ogg/Opus radio stream to every unlocked client, it already works across multiple vehicles and home screens &mdash; and opens the door to a true personal radio station.
+      Because PlexCast broadcasts a single server-side PCM &rarr; WebM/Opus radio stream to every unlocked client, it already works across multiple vehicles and home screens &mdash; and opens the door to a true personal radio station.
     </p>
 
     <div class="grid-2">
@@ -748,7 +762,7 @@ OLLAMA_MODEL=qwen2.5:3b</code></pre>
           <ul>
             <li><strong>AI DJ filler, weather &amp; news:</strong> Pair local Ollama + neural TTS (Kokoro / Piper) + Home Assistant for 10-second song segues, forecasts, and family calendar reminders.</li>
             <li><strong>Phone "call-in" voice drops:</strong> Let passengers or family on the remote record a quick voice note or upload custom audio bumpers to air right after the current song.</li>
-            <li><strong>Zero stream interruption:</strong> Plays gaplessly inside the same live Ogg/Opus broadcast across every car and home display.</li>
+            <li><strong>Zero stream interruption:</strong> Plays gaplessly inside the same live WebM/Opus broadcast across every car and home display.</li>
           </ul>
         </div>
       </article>
@@ -777,7 +791,7 @@ OLLAMA_MODEL=qwen2.5:3b</code></pre>
           <tr>
             <td><strong>2021 Tesla Model Y</strong><br>MCU2 (Intel Atom)</td>
             <td><strong>Dell OptiPlex 7090</strong><br>Intel i7-11700T (Proxmox LXC)</td>
-            <td>Live Ogg/Opus (<code>112k</code>), <strong>steering-wheel prev/next/pause</strong>, native Tesla media player metadata</td>
+            <td>Live WebM/Opus (<code>112k</code>), <strong>steering-wheel prev/next/pause</strong>, native Tesla media player metadata</td>
             <td><span class="status-ok">Daily Driven</span><br>30 FPS visualizers run smoothly; YouTube redirect fullscreen works in Park.</td>
           </tr>
           <tr>
@@ -795,7 +809,7 @@ OLLAMA_MODEL=qwen2.5:3b</code></pre>
           <tr>
             <td><strong>Rivian / Android Automotive / CarPlay Web</strong></td>
             <td><em>Pi 4/5, N100, Unraid, Docker...</em></td>
-            <td>Ogg/Opus + MediaSession</td>
+            <td>WebM/Opus + MediaSession</td>
             <td><span class="status-wanted">Testers Wanted</span><br>Especially curious about Opus support and background audio behavior.</td>
           </tr>
         </tbody>
@@ -858,8 +872,9 @@ OLLAMA_MODEL=qwen2.5:3b</code></pre>
   const CAPTIONS = {
     'playing-now': '<strong>Playing Now:</strong> Centered artwork, source bitrate badge, album bio, and VH1-style Insightful Nuggets (pluggable LLM providers: Gemini, OpenRouter, Claude, or Ollama).',
     'visualizer': '<strong>Visualizer Drawer:</strong> 11 low-CPU Canvas 2D modes (Winamp with 4 tap-to-swap styles, Outrun, Terrain, Warp, Radar, Ripples, and more).',
-    'queue': '<strong>Queue &amp; History:</strong> Big car-friendly tappable rows—tap any upcoming track to jump right to it, or browse 100 tracks of local history.',
-    'remote': '<strong>Mobile &amp; Embedded Remote:</strong> Spotify/Plexamp-style shelves, grouped search (Artists, Albums, Playlists, Songs), and live QR Passkey pairing.'
+    'queue': '<strong>Queue &amp; History:</strong> Big car-friendly tappable rows—tap any upcoming track to jump right to it, or browse 100 tracks of server-persisted history.',
+    'remote': '<strong>Mobile Remote:</strong> Spotify/Plexamp-style shelves, grouped search (Artists, Albums, Playlists, Songs), and live queue control.',
+    'pairing': '<strong>QR + Face ID Pairing:</strong> Send the player link to your car, scan the rotating QR right in the remote, and unlock with your WebAuthn Passkey.'
   };
 
   document.querySelectorAll('.shot-tab[data-shot]').forEach(btn => {

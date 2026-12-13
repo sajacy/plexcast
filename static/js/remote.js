@@ -2,7 +2,6 @@
 
 /* --- Constants --- */
 const PLAYER_URL = location.origin + '/car/player';
-const THEME_KEY = 'plexcast_theme';
 
 const TILE_GRADIENTS = [
   'linear-gradient(135deg,#0284c7,#1d4ed8)',
@@ -20,20 +19,10 @@ const urlParams = new URLSearchParams(location.search);
 const isEmbed = urlParams.get('embed') === '1';
 const tok = urlParams.get('token') || '';
 const tokQ = tok ? ('?token=' + encodeURIComponent(tok)) : '';
-const themeMql = window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : null;
 
 const contentEl = $('content');
-const pairOverlay = $('pairOverlay');
-const pairDot = $('pairDot');
-const overlayDot = $('overlayDot');
-const overlayStatusTitle = $('overlayStatusTitle');
-const overlayStatusSub = $('overlayStatusSub');
 const drawerQueueCount = $('drawerQueueCount');
 const drawerHistCount = $('drawerHistCount');
-const drawerPairStatus = $('drawerPairStatus');
-const drawerPkStatus = $('drawerPkStatus');
-const pairMsg = $('pairMsg');
-const pkBtn = $('pkBtn');
 const searchInput = $('searchInput');
 const searchClear = $('searchClear');
 
@@ -47,18 +36,8 @@ let browseItems = [];
 let searchTimer = null;
 let searchSeq = 0;
 let searchAbort = null;
-let autoPromptedPairing = false;
-let pendingPair = urlParams.get('pair') || '';
-let qrStream = null;
-let qrRaf = null;
 
 /* --- Pure Helpers --- */
-const b64uToBuf = (s) => {
-  const b = atob((s + '='.repeat((4 - s.length % 4) % 4)).replace(/-/g, '+').replace(/_/g, '/'));
-  return Uint8Array.from(b, c => c.charCodeAt(0)).buffer;
-};
-const bufToB64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-
 const fmtDur = (ms) => {
   if (!ms) return '';
   const s = Math.floor(ms / 1000);
@@ -77,9 +56,7 @@ const apiUrl = (path, query = '') => `${path}${tokQ}${query ? (tokQ ? '&' : '?')
 
 /* --- DOM Builders & Rendering --- */
 const makeCard = (item) => el('div', {cls: 'card' + (item.kind === 'artist' ? ' artist' : ''), onclick: () => onSelectItem(item)},
-  item.thumb
-    ? el('img', {cls: 'card-art', loading: 'lazy', src: item.thumb, alt: item.title || ''})
-    : el('div', {cls: 'card-art-fallback', html: item.kind === 'station' ? icon('radio', 'ic sm') : icon('music', 'ic lg')}),
+  artImg(item.thumb, {cls: 'card-art', loading: 'lazy', alt: item.title || ''}),
   el('div', {cls: 'card-t', text: item.title || 'Untitled'}),
   el('div', {cls: 'card-s', text: item.subtitle || item.kind || ''}),
 );
@@ -88,7 +65,7 @@ const makeSongRow = (trk, defaultMode = 'queue') => el('div', {
   cls: 'song-row',
   onclick: () => playPayload({tracks: [trk], mode: defaultMode, title: trk.title}),
 },
-  el('img', {src: trk.thumb || '', loading: 'lazy', alt: ''}),
+  artImg(trk.thumb, {loading: 'lazy', alt: ''}),
   el('div', {cls: 'song-row-txt'},
     el('div', {cls: 'song-row-t', text: trk.title || 'Track'}),
     el('div', {cls: 'song-row-s', text: trk.subtitle || trk.artist || ''}),
@@ -125,9 +102,9 @@ const makeRadioSection = (title, items, subLabel, gradOffset) => (items && items
 
 function renderDetailList(cfg) {
   const hero = el('div', {cls: 'detail-hero'},
-    cfg.thumb
-      ? el('img', {cls: 'detail-art', src: cfg.thumb})
-      : el('div', {cls: 'detail-art', html: cfg.fallbackIcon || icon('music', 'ic lg')}),
+    cfg.thumb || !cfg.fallbackIcon
+      ? artImg(cfg.thumb, {cls: 'detail-art', alt: cfg.title || ''})
+      : el('div', {cls: 'detail-art', html: cfg.fallbackIcon}),
     el('div', {cls: 'detail-meta'},
       el('div', {cls: 'detail-title', text: cfg.title}),
       el('div', {cls: 'detail-sub', text: cfg.subtitle}),
@@ -159,41 +136,19 @@ function renderDetailList(cfg) {
   ));
 }
 
-function updateConnectionUI(connected) {
-  pairDot.classList.toggle('connected', !!connected);
-  overlayDot.classList.toggle('connected', !!connected);
-  drawerPairStatus.textContent = connected ? 'Connected' : 'Not Paired';
-  drawerPairStatus.className = 'di-right ' + (connected ? 'ok' : 'warn');
-  if (connected) {
-    overlayStatusTitle.textContent = 'Tesla Connected';
-    overlayStatusSub.textContent = 'Your car player is live. Browse and play anything from Plex.';
-    if (!pendingPair && pairOverlay.classList.contains('open') && autoPromptedPairing) {
-      closePairing();
-      showToast('Tesla connected');
-    }
-  } else {
-    overlayStatusTitle.textContent = 'Tesla Not Paired';
-    overlayStatusSub.textContent = 'Send the player URL to your Tesla, then scan its QR code.';
-  }
-}
-
 function renderState(st) {
   curState = st || {};
   const connected = !!curState.player_connected;
-  updateConnectionUI(connected);
+  pairing.onConnectionChange(connected);
   drawerQueueCount.textContent = String((curState.queue || []).length);
   drawerHistCount.textContent = String((curState.history || []).length);
   if (inHistoryView) renderHistoryTracks();
   if (inQueueView) renderQueueTracks();
 
-  if (!autoPromptedPairing) {
-    autoPromptedPairing = true;
-    if (!connected || pendingPair) openPairing(false);
-  }
   const cur = curState.override_track || curState.current_track || null;
   $('npTitle').textContent = cur ? cur.title : 'Nothing playing';
   $('npSub').textContent = cur ? (cur.subtitle || '') : (connected ? 'Tesla ready' : 'Open menu to pair Tesla');
-  if (cur && cur.thumb) $('npArt').src = cur.thumb;
+  $('npArt').src = (cur && cur.thumb) || FALLBACK_ART;
   $('playBtn').innerHTML = icon(curState.playing ? 'pause' : 'play', 'ic');
 }
 
@@ -219,9 +174,7 @@ function renderQueueTracks() {
           cls: 'song-row',
           onclick: () => ctrl('queue_pick', idx),
         },
-          trk.thumb
-            ? el('img', {cls: 'song-thumb', src: trk.thumb, loading: 'lazy'})
-            : el('div', {cls: 'song-thumb'}),
+          artImg(trk.thumb, {cls: 'song-thumb', loading: 'lazy', alt: ''}),
           el('div', {cls: 'song-row-txt'},
             el('div', {cls: 'song-row-t', text: trk.title || 'Track'}),
             el('div', {cls: 'song-row-s', text: trk.subtitle || trk.artist || ''}),
@@ -261,23 +214,22 @@ function renderHistoryTracks() {
   });
 }
 
-function applyTheme(announce = false) {
-  const pref = localStorage.getItem(THEME_KEY) || 'auto';
-  const effective = pref === 'auto' ? (themeMql && themeMql.matches ? 'light' : 'dark') : pref;
-  document.documentElement.dataset.theme = effective;
-  const metaTheme = document.querySelector('meta[name="theme-color"]');
-  if (metaTheme) metaTheme.setAttribute('content', effective === 'light' ? '#f1f5f9' : '#0a0d13');
-  const label = pref === 'auto' ? 'Auto' : (pref === 'light' ? 'Day' : 'Night');
-  const pill = $('drawerThemeStatus');
-  if (pill) pill.textContent = label;
-  if (announce) showToast('Theme: ' + label);
-}
+const theme = createTheme({
+  listenMessage: true,
+  onApply: ({pref, effective, announce}) => {
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', effective === 'light' ? '#f1f5f9' : '#0a0d13');
+    const label = pref === 'auto' ? 'Auto' : (pref === 'light' ? 'Day' : 'Night');
+    const pill = $('drawerThemeStatus');
+    if (pill) pill.textContent = label;
+    if (announce) showToast('Theme: ' + label);
+  },
+});
+const cycleTheme = () => theme.cycle();
 
 /* --- Event Handlers & Navigation --- */
 const openDrawer = () => { $('drawer').classList.add('open'); $('drawerBackdrop').classList.add('open'); };
 const closeDrawer = () => { $('drawer').classList.remove('open'); $('drawerBackdrop').classList.remove('open'); };
-const openPairing = (manual = false) => { pairOverlay.classList.add('open'); if (manual) pairMsg.textContent = ''; };
-const closePairing = () => { stopQrScanner(); pairOverlay.classList.remove('open'); };
 const openHistoryView = () => { inQueueView = false; inHistoryView = true; contentEl.scrollTop = 0; renderHistoryTracks(); };
 const openQueueView = () => { inHistoryView = false; inQueueView = true; contentEl.scrollTop = 0; renderQueueTracks(); };
 const togglePlay = () => ctrl(curState.playing ? 'pause' : 'play');
@@ -315,12 +267,6 @@ function clearSearch() {
   searchInput.value = '';
   searchClear.style.display = 'none';
   switchTab(activeTab);
-}
-
-function cycleTheme() {
-  const cur = localStorage.getItem(THEME_KEY) || 'auto';
-  localStorage.setItem(THEME_KEY, cur === 'auto' ? 'light' : (cur === 'light' ? 'dark' : 'auto'));
-  applyTheme(true);
 }
 
 /* --- Async API: Playback, Browse & Search --- */
@@ -405,7 +351,7 @@ async function openDetailView(item) {
     title: item.title || 'Tracks',
     subtitle: `${item.subtitle || item.kind} · ${tracks.length} tracks`,
     thumb: item.thumb || '',
-    fallbackIcon: (item.kind === 'station' || item.kind === 'genre') ? icon('radio', 'ic sm') : icon('music', 'ic lg'),
+    fallbackIcon: (item.kind === 'station' || item.kind === 'genre') ? icon('radio', 'ic sm') : '',
     tracks,
     onBack: () => { const q = searchInput.value.trim(); if (q) runSearch(q); else switchTab(activeTab); },
   });
@@ -482,174 +428,241 @@ async function runSearch(q) {
   }
 }
 
-/* --- Async Pairing, WebAuthn Passkeys & QR Scanner --- */
-async function shareToTesla() {
-  if (navigator.share) {
-    try {
-      await navigator.share({title: 'PlexCast Player', text: 'Open PlexCast in Tesla', url: PLAYER_URL});
-      pairMsg.textContent = 'Sent! Now open the QR Scanner below.';
-      return;
-    } catch (e) {
-      if (e.name === 'AbortError') return;
+/* --- Encapsulated Pairing, WebAuthn Passkeys & QR Scanner --- */
+function createPairingController({playerUrl, tokQ, initialPair, onToast}) {
+  const overlay = $('pairOverlay');
+  const dot = $('pairDot');
+  const overlayDot = $('overlayDot');
+  const titleEl = $('overlayStatusTitle');
+  const subEl = $('overlayStatusSub');
+  const drawerStatus = $('drawerPairStatus');
+  const drawerPk = $('drawerPkStatus');
+  const msgEl = $('pairMsg');
+  const pkBtn = $('pkBtn');
+
+  let pending = initialPair || '';
+  let prompted = false;
+  let stream = null;
+  let raf = null;
+
+  const b64uToBuf = (s) => {
+    const b = atob((s + '='.repeat((4 - s.length % 4) % 4)).replace(/-/g, '+').replace(/_/g, '/'));
+    return Uint8Array.from(b, c => c.charCodeAt(0)).buffer;
+  };
+  const bufToB64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+  const open = (manual = false) => { overlay.classList.add('open'); if (manual) msgEl.textContent = ''; };
+  const stopScan = () => {
+    if (raf) { cancelAnimationFrame(raf); raf = null; }
+    if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+    const video = $('qrVideo'), box = $('qrScannerBox');
+    if (video) video.srcObject = null;
+    if (box) box.classList.remove('open');
+  };
+  const close = () => { stopScan(); overlay.classList.remove('open'); };
+
+  function onConnectionChange(connected) {
+    dot.classList.toggle('connected', connected);
+    overlayDot.classList.toggle('connected', connected);
+    drawerStatus.textContent = connected ? 'Connected' : 'Not Paired';
+    drawerStatus.className = 'di-right ' + (connected ? 'ok' : 'warn');
+    if (connected) {
+      titleEl.textContent = 'Tesla Connected';
+      subEl.textContent = 'Your car player is live. Browse and play anything from Plex.';
+      if (!pending && overlay.classList.contains('open') && prompted) {
+        close();
+        onToast('Tesla connected');
+      }
+    } else {
+      titleEl.textContent = 'Tesla Not Paired';
+      subEl.textContent = 'Send the player URL to your Tesla, then scan its QR code.';
+    }
+    if (!prompted) {
+      prompted = true;
+      if (!connected || pending) open(false);
     }
   }
-  copyPlayerUrl();
-}
 
-async function copyPlayerUrl() {
-  try { await navigator.clipboard.writeText(PLAYER_URL); pairMsg.textContent = 'Copied ' + PLAYER_URL; }
-  catch { pairMsg.textContent = PLAYER_URL; }
-}
+  async function copyUrl() {
+    try { await navigator.clipboard.writeText(playerUrl); msgEl.textContent = 'Copied ' + playerUrl; }
+    catch { msgEl.textContent = playerUrl; }
+  }
 
-async function refreshPasskeyBadge() {
-  try {
-    const d = await (await fetch('/car/api/passkey/status' + tokQ)).json();
-    pkBtn.textContent = d.registered ? 'Face ID Passkey Active' : 'Setup Face ID Passkey';
-    drawerPkStatus.textContent = d.registered ? 'Active' : 'Setup';
-    drawerPkStatus.className = 'di-right' + (d.registered ? ' ok' : '');
-  } catch {}
-}
+  async function share() {
+    if (navigator.share) {
+      try {
+        await navigator.share({title: 'PlexCast Player', text: 'Open PlexCast in Tesla', url: playerUrl});
+        msgEl.textContent = 'Sent! Now open the QR Scanner below.';
+        return;
+      } catch (e) {
+        if (e.name === 'AbortError') return;
+      }
+    }
+    copyUrl();
+  }
 
-async function registerPasskey() {
-  try {
-    const optR = await fetch('/car/api/passkey/register/options', {method: 'POST'});
-    if (!optR.ok) return showToast('Connect over WireGuard or home Wi-Fi');
+  async function refreshBadge() {
+    try {
+      const d = await (await fetch('/car/api/passkey/status' + tokQ)).json();
+      pkBtn.textContent = d.registered ? 'Face ID Passkey Active' : 'Setup Face ID Passkey';
+      drawerPk.textContent = d.registered ? 'Active' : 'Setup';
+      drawerPk.className = 'di-right' + (d.registered ? ' ok' : '');
+    } catch {}
+  }
+
+  async function registerPasskey() {
+    try {
+      const optR = await fetch('/car/api/passkey/register/options', {method: 'POST'});
+      if (!optR.ok) return onToast('Connect over WireGuard or home Wi-Fi');
+      const opts = await optR.json();
+      const cid = opts.challenge_id || '';
+      delete opts.challenge_id;
+      opts.challenge = b64uToBuf(opts.challenge);
+      opts.user.id = b64uToBuf(opts.user.id);
+      if (opts.excludeCredentials) opts.excludeCredentials.forEach(c => c.id = b64uToBuf(c.id));
+      const cred = await navigator.credentials.create({publicKey: opts});
+      const ver = await (await fetch('/car/api/passkey/register/verify', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          challenge_id: cid,
+          id: cred.id,
+          rawId: bufToB64u(cred.rawId),
+          type: cred.type,
+          response: {
+            attestationObject: bufToB64u(cred.response.attestationObject),
+            clientDataJSON: bufToB64u(cred.response.clientDataJSON),
+          },
+        }),
+      })).json();
+      if (ver.registered) {
+        msgEl.textContent = 'Face ID Passkey registered!';
+        onToast('Face ID Passkey active');
+        refreshBadge();
+      }
+    } catch (e) {
+      msgEl.textContent = 'Passkey cancelled or failed: ' + e.message;
+    }
+  }
+
+  async function getAssertion() {
+    const optR = await fetch('/car/api/passkey/auth/options', {method: 'POST'});
+    if (!optR.ok) throw new Error('Connect over WireGuard or home Wi-Fi to unlock.');
     const opts = await optR.json();
-    const challengeId = opts.challenge_id || '';
+    if (!opts.required) return {assertion: '', cid: ''};
+    const cid = opts.challenge_id || '';
     delete opts.challenge_id;
     opts.challenge = b64uToBuf(opts.challenge);
-    opts.user.id = b64uToBuf(opts.user.id);
-    if (opts.excludeCredentials) opts.excludeCredentials.forEach(c => c.id = b64uToBuf(c.id));
-    const cred = await navigator.credentials.create({publicKey: opts});
-    const ver = await (await fetch('/car/api/passkey/register/verify', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({
-        challenge_id: challengeId,
-        id: cred.id,
-        rawId: bufToB64u(cred.rawId),
-        type: cred.type,
+    opts.allowCredentials.forEach(c => c.id = b64uToBuf(c.id));
+    const ass = await navigator.credentials.get({publicKey: opts});
+    return {
+      cid,
+      assertion: JSON.stringify({
+        id: ass.id,
+        rawId: bufToB64u(ass.rawId),
+        type: ass.type,
         response: {
-          attestationObject: bufToB64u(cred.response.attestationObject),
-          clientDataJSON: bufToB64u(cred.response.clientDataJSON),
+          authenticatorData: bufToB64u(ass.response.authenticatorData),
+          clientDataJSON: bufToB64u(ass.response.clientDataJSON),
+          signature: bufToB64u(ass.response.signature),
+          userHandle: ass.response.userHandle ? bufToB64u(ass.response.userHandle) : null,
         },
       }),
-    })).json();
-    if (ver.registered) {
-      pairMsg.textContent = 'Face ID Passkey registered!';
-      showToast('Face ID Passkey active');
-      refreshPasskeyBadge();
-    }
-  } catch (e) {
-    pairMsg.textContent = 'Passkey cancelled or failed: ' + e.message;
+    };
   }
-}
 
-async function getPasskeyAssertion() {
-  const optR = await fetch('/car/api/passkey/auth/options', {method: 'POST'});
-  if (!optR.ok) throw new Error('Connect over WireGuard or home Wi-Fi to unlock.');
-  const opts = await optR.json();
-  if (!opts.required) return {assertion: '', challengeId: ''};
-  const challengeId = opts.challenge_id || '';
-  delete opts.challenge_id;
-  opts.challenge = b64uToBuf(opts.challenge);
-  opts.allowCredentials.forEach(c => c.id = b64uToBuf(c.id));
-  const ass = await navigator.credentials.get({publicKey: opts});
+  async function approve() {
+    if (!pending) return;
+    msgEl.textContent = 'QR scanned — verifying Face ID...';
+    try {
+      const {assertion, cid} = await getAssertion();
+      const r = await fetch('/car/api/pair/approve', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({pair: pending, assertion, challenge_id: cid}),
+      });
+      const d = await r.json();
+      if (r.ok) {
+        pending = '';
+        $('pendingPairCard').style.display = 'none';
+        msgEl.textContent = d.message || 'Tesla unlocked!';
+        onToast('Tesla unlocked');
+        setTimeout(close, 800);
+      } else {
+        $('pendingPairCard').style.display = 'block';
+        msgEl.textContent = d.detail || 'Unlock failed.';
+      }
+    } catch {
+      const card = $('pendingPairCard');
+      card.style.display = 'block';
+      card.scrollIntoView({behavior: 'smooth', block: 'center'});
+      msgEl.textContent = 'Tap Unlock Tesla (Face ID) to confirm.';
+    }
+  }
+
+  async function startScan() {
+    stopScan();
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      msgEl.textContent = 'Camera API unavailable — use iPhone Camera on the Tesla QR.';
+      return;
+    }
+    const box = $('qrScannerBox'), video = $('qrVideo'), canvas = $('qrCanvas');
+    const ctx = canvas.getContext('2d', {willReadFrequently: true});
+    msgEl.textContent = 'Point camera at the Tesla QR code...';
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: {ideal: 'environment'}}, audio: false});
+      video.srcObject = stream;
+      await video.play();
+      box.classList.add('open');
+      let last = 0;
+      const tick = (ts) => {
+        if (!stream) return;
+        if (ts - last > 130 && video.readyState === video.HAVE_ENOUGH_DATA) {
+          last = ts;
+          const scale = Math.min(1, 480 / (video.videoWidth || 480));
+          const w = Math.floor((video.videoWidth || 480) * scale);
+          const h = Math.floor((video.videoHeight || 480) * scale);
+          if (w > 0 && h > 0) {
+            canvas.width = w; canvas.height = h;
+            ctx.drawImage(video, 0, 0, w, h);
+            const img = ctx.getImageData(0, 0, w, h);
+            const code = window.jsQR ? window.jsQR(img.data, w, h, {inversionAttempts: 'dontInvert'}) : null;
+            if (code && code.data && code.data.includes('pair=')) {
+              stopScan();
+              pending = code.data;
+              approve();
+              return;
+            }
+          }
+        }
+        raf = requestAnimationFrame(tick);
+      };
+      raf = requestAnimationFrame(tick);
+    } catch (e) {
+      msgEl.textContent = 'Camera error: ' + e.message;
+    }
+  }
+
   return {
-    challengeId,
-    assertion: JSON.stringify({
-      id: ass.id,
-      rawId: bufToB64u(ass.rawId),
-      type: ass.type,
-      response: {
-        authenticatorData: bufToB64u(ass.response.authenticatorData),
-        clientDataJSON: bufToB64u(ass.response.clientDataJSON),
-        signature: bufToB64u(ass.response.signature),
-        userHandle: ass.response.userHandle ? bufToB64u(ass.response.userHandle) : null,
-      },
-    }),
+    open, close, onConnectionChange, share, copyUrl, refreshBadge, registerPasskey, approve, startScan, stopScan,
+    get hasPending() { return !!pending; },
   };
 }
 
-async function approvePendingPair() {
-  if (!pendingPair) return;
-  pairMsg.textContent = 'QR scanned — verifying Face ID...';
-  try {
-    const {assertion, challengeId} = await getPasskeyAssertion();
-    const r = await fetch('/car/api/pair/approve', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({pair: pendingPair, assertion, challenge_id: challengeId}),
-    });
-    const d = await r.json();
-    if (r.ok) {
-      pendingPair = '';
-      $('pendingPairCard').style.display = 'none';
-      pairMsg.textContent = d.message || 'Tesla unlocked!';
-      showToast('Tesla unlocked');
-      setTimeout(closePairing, 800);
-    } else {
-      $('pendingPairCard').style.display = 'block';
-      pairMsg.textContent = d.detail || 'Unlock failed.';
-    }
-  } catch {
-    const card = $('pendingPairCard');
-    card.style.display = 'block';
-    card.scrollIntoView({behavior: 'smooth', block: 'center'});
-    pairMsg.textContent = 'Tap Unlock Tesla (Face ID) to confirm.';
-  }
-}
-
-function stopQrScanner() {
-  if (qrRaf) { cancelAnimationFrame(qrRaf); qrRaf = null; }
-  if (qrStream) { qrStream.getTracks().forEach(t => t.stop()); qrStream = null; }
-  const video = $('qrVideo'), box = $('qrScannerBox');
-  if (video) video.srcObject = null;
-  if (box) box.classList.remove('open');
-}
-
-async function startQrScanner() {
-  stopQrScanner();
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    pairMsg.textContent = 'Camera API unavailable — use iPhone Camera on the Tesla QR.';
-    return;
-  }
-  const box = $('qrScannerBox'), video = $('qrVideo'), canvas = $('qrCanvas');
-  const ctx = canvas.getContext('2d', {willReadFrequently: true});
-  pairMsg.textContent = 'Point camera at the Tesla QR code...';
-  try {
-    qrStream = await navigator.mediaDevices.getUserMedia({video: {facingMode: {ideal: 'environment'}}, audio: false});
-    video.srcObject = qrStream;
-    await video.play();
-    box.classList.add('open');
-    let lastScan = 0;
-    const tick = (ts) => {
-      if (!qrStream) return;
-      if (ts - lastScan > 130 && video.readyState === video.HAVE_ENOUGH_DATA) {
-        lastScan = ts;
-        const scale = Math.min(1, 480 / (video.videoWidth || 480));
-        const w = Math.floor((video.videoWidth || 480) * scale);
-        const h = Math.floor((video.videoHeight || 480) * scale);
-        if (w > 0 && h > 0) {
-          canvas.width = w; canvas.height = h;
-          ctx.drawImage(video, 0, 0, w, h);
-          const imgData = ctx.getImageData(0, 0, w, h);
-          const code = window.jsQR ? window.jsQR(imgData.data, w, h, {inversionAttempts: 'dontInvert'}) : null;
-          if (code && code.data && (code.data.includes('pair=') || code.data.startsWith('CARDJ:'))) {
-            stopQrScanner();
-            pendingPair = code.data;
-            approvePendingPair();
-            return;
-          }
-        }
-      }
-      qrRaf = requestAnimationFrame(tick);
-    };
-    qrRaf = requestAnimationFrame(tick);
-  } catch (e) {
-    pairMsg.textContent = 'Camera error: ' + e.message;
-  }
-}
+const pairing = createPairingController({
+  playerUrl: PLAYER_URL,
+  tokQ,
+  initialPair: urlParams.get('pair') || '',
+  onToast: showToast,
+});
+const openPairing = (manual = false) => pairing.open(manual);
+const closePairing = () => pairing.close();
+const shareToTesla = () => pairing.share();
+const copyPlayerUrl = () => pairing.copyUrl();
+const registerPasskey = () => pairing.registerPasskey();
+const approvePendingPair = () => pairing.approve();
+const startQrScanner = () => pairing.startScan();
+const stopQrScanner = () => pairing.stopScan();
 
 function connectWS() {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -659,18 +672,13 @@ function connectWS() {
 }
 
 /* --- Global Listeners & Bootstrap --- */
+$('npArt').onerror = function () { if (!this.src.endsWith(FALLBACK_ART)) this.src = FALLBACK_ART; };
 if (isEmbed) document.body.classList.add('embed');
-if (themeMql && themeMql.addEventListener) themeMql.addEventListener('change', () => applyTheme(false));
-window.addEventListener('storage', (e) => { if (e.key === THEME_KEY) applyTheme(false); });
-window.addEventListener('message', (e) => {
-  if (e.origin === location.origin && e.data && e.data.type === 'plexcast_theme') applyTheme(false);
-});
-applyTheme(false);
 
-if (pendingPair) {
+if (pairing.hasPending) {
   history.replaceState(null, '', '/car/remote' + tokQ);
-  openPairing(false);
-  approvePendingPair();
+  pairing.open(false);
+  pairing.approve();
 }
-if (!isEmbed) { connectWS(); refreshPasskeyBadge(); }
+if (!isEmbed) { connectWS(); pairing.refreshBadge(); }
 loadHome();

@@ -1,14 +1,8 @@
 /* PlexCast in-car player controller. Depends on dom.js ($, $$, el, mount). */
 
-/* --- Constants --- */
-const MAX_HISTORY = 100;
-const HISTORY_STORAGE_KEY = 'cardj_history_v1';
-const THEME_KEY = 'plexcast_theme';
-
 /* --- Globals & DOM Refs --- */
 const tok = new URLSearchParams(location.search).get('token') || '';
 const tokQ = tok ? ('?token=' + encodeURIComponent(tok)) : '';
-const themeMql = window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : null;
 
 const lockEl = $('lockScreen');
 const qrImg = $('qrImg');
@@ -30,19 +24,92 @@ let pairTimer = null;
 let curState = {};
 let activeTab = 'now';
 let curStreamGen = -1;
-let trackHistory = loadHistory();
 let historyOldestFirst = false;
 let showRemaining = false;
 let stateBaseOffsetMs = 0;
 let stateSyncedAtMs = Date.now();
+let trackStartStreamMs = 0;
 let streamHasStarted = false;
-let insightsTrackKey = '';
-let insightsData = null;
-let revealedBubbles = [];
-let pendingBubbles = [];
 let remoteMode = false;
 let nativeFsVerified = false;
 let autoplayUnlocked = false;
+
+/* --- Encapsulated Track Nuggets Feed --- */
+function createNuggetsFeed({tokQ, isActiveTab, isPlaying, onUpdate, onArt}) {
+  let key = '';
+  let data = null;
+  let shown = [];
+  let pending = [];
+
+  function schedule(items, durMs) {
+    pending = [];
+    if (!items.length) return;
+    const first = 8000 + Math.floor(Math.random() * 14000); // First nugget within 8-22s
+    const span = Math.max(45000, Math.min(durMs * 0.78, 220000));
+    const step = (span - first) / Math.max(1, items.length - 1);
+    let cursor = first;
+    pending = items.map((text, i) => {
+      const at = i === 0
+        ? first
+        : Math.max(cursor, first + i * step + (Math.random() - 0.5) * Math.min(6000, step * 0.45));
+      cursor = at + 5000;
+      return {text, side: i % 2 === 0 ? 'left' : 'right', at: Math.floor(at)};
+    });
+  }
+
+  function popDue(posMs) {
+    if (!pending.length || !isPlaying()) return;
+    while (pending.length && pending[0].at <= posMs) {
+      const next = pending.shift();
+      shown.push(next);
+      if (isActiveTab()) {
+        const feed = $('bubbleFeed');
+        if (feed) {
+          const wait = feed.querySelector('.bubble-wait');
+          if (wait) wait.remove();
+          feed.appendChild(el('div', {cls: 'bubble ' + next.side, text: next.text}));
+          if (feed.parentElement) feed.parentElement.scrollTo({top: feed.parentElement.scrollHeight, behavior: 'smooth'});
+        }
+      }
+    }
+  }
+
+  async function load(track) {
+    const tid = track?.track_id ? String(track.track_id) : '';
+    if (tid === key) return;
+    key = tid;
+    data = null;
+    shown = [];
+    pending = [];
+    if (isActiveTab()) onUpdate();
+    if (!tid) return;
+    try {
+      const r = await fetch(`/car/api/track-insights/${encodeURIComponent(tid)}${tokQ}`);
+      if (!r.ok || key !== tid) return;
+      const d = await r.json();
+      if (key !== tid) return;
+      data = d;
+      if (d.art_url && !track.thumb) onArt(d.art_url);
+      schedule(d.bubbles || [], d.duration_ms || 210000);
+      if (isActiveTab()) onUpdate();
+    } catch {}
+  }
+
+  return {
+    load,
+    popDue,
+    get info() { return data; },
+    get shown() { return shown; },
+  };
+}
+
+const nuggets = createNuggetsFeed({
+  tokQ,
+  isActiveTab: () => activeTab === 'now',
+  isPlaying: () => !!curState.playing && !audio.paused,
+  onUpdate: () => renderTab(),
+  onArt: (url) => { npArt.src = url; },
+});
 
 /* --- Helpers & Persistence --- */
 const fmtTime = (ms) => {
@@ -54,33 +121,30 @@ const activeTrack = () => curState.override_track || curState.current_track || n
 
 const getCurrentDurationMs = () => {
   const active = activeTrack();
-  return Number((active && active.duration_ms) || (insightsData && insightsData.duration_ms) || 0);
+  return Number((active && active.duration_ms) || (nuggets.info && nuggets.info.duration_ms) || 0);
 };
+
+const liveStream = window.PlexCastStreamSync.createLiveStream(audio, {
+  urlFor: (gen) => `/car/stream/live.webm${tokQ}${tokQ ? '&' : '?'}g=${gen}&t=${Date.now()}`,
+  onReport: (event, message, code) => wsSend({type: 'player_error', event, code, message, gen: curStreamGen}),
+  onReconnect: () => { if (curState.playing && activeTrack()) { curStreamGen = -1; syncAudioStream(activeTrack(), true); } },
+  onAutoplayBlocked: () => showToast('Tap Play once to enable audio in this tab'),
+  onUnsupported: () => showToast('Browser does not support WebM/Opus MSE playback'),
+  onPlayState: () => syncPlayButton(),
+  getAudioCtxState: () => (typeof audioCtx !== 'undefined' && audioCtx ? audioCtx.state : 'none'),
+});
+window.plexcastDiag = () => liveStream.diag({
+  streamHasStarted,
+  streamGen: curStreamGen,
+  trackStartStreamMs,
+  estimatedPosMs: getEstimatedPosMs(),
+});
 
 function getEstimatedPosMs() {
   const dur = getCurrentDurationMs();
-  let pos = stateBaseOffsetMs;
-  // Hold until first 'playing' event, then ignore brief mid-stream readyState dips on live Ogg
-  if (curState.playing && !audio.paused && streamHasStarted) pos += (Date.now() - stateSyncedAtMs);
-  if (dur > 0) pos = Math.min(pos, dur);
-  return Math.max(0, pos);
-}
-
-function loadHistory() {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(HISTORY_STORAGE_KEY) || '[]');
-    return Array.isArray(parsed) ? parsed.slice(-MAX_HISTORY) : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveHistory(sync = true) {
-  try {
-    if (trackHistory.length > MAX_HISTORY) trackHistory = trackHistory.slice(-MAX_HISTORY);
-    localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(trackHistory));
-  } catch {}
-  if (sync) wsSend({type: 'history_sync', history: trackHistory});
+  let fallback = stateBaseOffsetMs;
+  if (curState.playing && !audio.paused && streamHasStarted) fallback += (Date.now() - stateSyncedAtMs);
+  return liveStream.trackPosMs(trackStartStreamMs, fallback, dur, streamHasStarted);
 }
 
 function wsSend(obj) {
@@ -119,45 +183,12 @@ function updateTimelineUI() {
         ? `-${fmtTime(Math.max(0, dur - pos))} / ${fmtTime(dur)}`
         : `${fmtTime(pos)} / ${fmtTime(dur)}`;
   }
-  checkDueBubbles(pos);
-}
-
-function scheduleVh1Bubbles(bubbles, durationMs) {
-  pendingBubbles = [];
-  if (!bubbles.length) return;
-  const firstDelay = 8000 + Math.floor(Math.random() * 14000); // First nugget within 8-22s
-  const totalWindow = Math.max(45000, Math.min(durationMs * 0.78, 220000));
-  const step = (totalWindow - firstDelay) / Math.max(1, bubbles.length - 1);
-  let elapsed = firstDelay;
-  pendingBubbles = bubbles.map((text, i) => {
-    const triggerMs = i === 0
-      ? firstDelay
-      : Math.max(elapsed, firstDelay + i * step + (Math.random() - 0.5) * Math.min(6000, step * 0.45));
-    elapsed = triggerMs + 5000;
-    return {text, side: i % 2 === 0 ? 'left' : 'right', triggerMs: Math.floor(triggerMs)};
-  });
-}
-
-function checkDueBubbles(posMs) {
-  if (!pendingBubbles.length || !curState.playing || audio.paused) return;
-  while (pendingBubbles.length && pendingBubbles[0].triggerMs <= posMs) {
-    const next = pendingBubbles.shift();
-    revealedBubbles.push(next);
-    if (activeTab === 'now') {
-      const feed = $('bubbleFeed');
-      if (feed) {
-        const wait = feed.querySelector('.bubble-wait');
-        if (wait) wait.remove();
-        feed.appendChild(el('div', {cls: 'bubble ' + next.side, text: next.text}));
-        if (feed.parentElement) feed.parentElement.scrollTo({top: feed.parentElement.scrollHeight, behavior: 'smooth'});
-      }
-    }
-  }
+  nuggets.popDue(pos);
 }
 
 const makeTrackRow = (trk, {indexLabel, onClick}) => el('div', {cls: 'track-row', onclick: onClick},
   indexLabel !== undefined && el('div', {cls: 'row-idx', text: indexLabel}),
-  el('img', {cls: 'row-art', src: trk.thumb || '', alt: ''}),
+  artImg(trk.thumb, {cls: 'row-art', alt: ''}),
   el('div', {cls: 'row-meta'},
     el('div', {cls: 'row-title', text: trk.title || 'Unknown Track'}),
     el('div', {cls: 'row-sub', text: trk.subtitle || trk.artist || ''}),
@@ -169,12 +200,12 @@ function renderPlayingNow(active) {
     mount(tabBody, el('div', {cls: 'empty', text: 'Select music on your phone to start playing.'}));
     return;
   }
-  const info = insightsData;
-  const artSrc = (info && info.art_url) || active.thumb || '/car/favicon-512x512.png';
+  const info = nuggets.info;
+  const artSrc = (info && info.art_url) || active.thumb || FALLBACK_ART;
   const pill = (txt, acc) => txt && el('span', {cls: 'meta-pill' + (acc ? ' accent' : ''), text: txt});
 
   const left = el('div', {cls: 'now-left'},
-    el('img', {cls: 'now-art', src: artSrc, alt: active.title || ''}),
+    artImg(artSrc, {cls: 'now-art', alt: active.title || ''}),
     el('div', {cls: 'now-title', text: active.title || 'Unknown Track'}),
     el('div', {cls: 'now-artist', text: (info && info.artist) || active.artist || ''}),
     el('div', {cls: 'now-album', text: (info && info.album) || active.album || ''}),
@@ -191,8 +222,8 @@ function renderPlayingNow(active) {
   const right = el('div', {cls: 'now-right'},
     el('div', {cls: 'vh1-hdr'}, el('span', {text: 'INSIGHTFUL NUGGETS'})),
     el('div', {id: 'bubbleFeed', cls: 'bubble-feed'},
-      revealedBubbles.length
-        ? revealedBubbles.map(b => el('div', {cls: 'bubble ' + b.side, text: b.text}))
+      nuggets.shown.length
+        ? nuggets.shown.map(b => el('div', {cls: 'bubble ' + b.side, text: b.text}))
         : el('div', {cls: 'bubble-wait', text: info ? 'Listening… first insight popping up shortly.' : 'Gathering track insights…'}),
     ),
   );
@@ -215,7 +246,8 @@ function renderTab() {
       q.map((trk, idx) => makeTrackRow(trk, {indexLabel: String(idx + 1), onClick: () => selectQueueTrack(idx)})),
     ));
   } else {
-    if (!trackHistory.length) {
+    const hist = curState.history || [];
+    if (!hist.length) {
       return mount(tabBody, el('div', {cls: 'empty', text: 'No history yet. Played songs will appear here (up to 100).'}));
     }
     const bar = el('div', {cls: 'history-bar'},
@@ -236,12 +268,12 @@ function renderTab() {
     );
     const rows = [];
     if (historyOldestFirst) {
-      for (let idx = 0; idx < trackHistory.length; idx++) {
-        rows.push(makeTrackRow(trackHistory[idx], {onClick: () => selectHistoryTrack(idx)}));
+      for (let idx = 0; idx < hist.length; idx++) {
+        rows.push(makeTrackRow(hist[idx], {onClick: () => selectHistoryTrack(idx)}));
       }
     } else {
-      for (let idx = trackHistory.length - 1; idx >= 0; idx--) {
-        rows.push(makeTrackRow(trackHistory[idx], {onClick: () => selectHistoryTrack(idx)}));
+      for (let idx = hist.length - 1; idx >= 0; idx--) {
+        rows.push(makeTrackRow(hist[idx], {onClick: () => selectHistoryTrack(idx)}));
       }
     }
     mount(tabBody, bar, el('div', {cls: 'track-list'}, rows));
@@ -249,9 +281,7 @@ function renderTab() {
 }
 
 function clearHistory() {
-  trackHistory = [];
-  saveHistory(true);
-  renderTab();
+  wsSend({type: 'control', action: 'clear_history'});
   showToast('History cleared');
 }
 
@@ -266,14 +296,13 @@ function render(st) {
   }
   stateBaseOffsetMs = baseMs;
   stateSyncedAtMs = Date.now();
-
-  if (Array.isArray(curState.history) && curState.history.length > 0) {
-    trackHistory = curState.history.slice(-MAX_HISTORY);
-    saveHistory(false);
+  if (curState.track_start_stream_ms != null) {
+    trackStartStreamMs = Number(curState.track_start_stream_ms) || 0;
   }
+
   const active = activeTrack();
   syncAudioStream(active, !!curState.playing);
-  loadTrackInsights(active);
+  nuggets.load(active);
   renderTab();
   updateTimelineUI();
 }
@@ -282,7 +311,7 @@ function render(st) {
 function updateMediaSession(track, isPlaying) {
   if (!('mediaSession' in navigator)) return;
   if (track) {
-    const artSrc = track.thumb || (insightsData && insightsData.art_url) || '/car/favicon-512x512.png';
+    const artSrc = track.thumb || (nuggets.info && nuggets.info.art_url) || FALLBACK_ART;
     try {
       navigator.mediaSession.metadata = new MediaMetadata({
         title: track.title || 'PlexCast',
@@ -307,30 +336,23 @@ function syncAudioStream(track, shouldPlay) {
   if (!track) {
     npTitle.textContent = 'Nothing playing';
     npSub.textContent = 'Ready';
-    if (!audio.paused) audio.pause();
+    npArt.src = FALLBACK_ART;
+    liveStream.stop();
     return syncPlayButton();
   }
   npTitle.textContent = track.title || 'Track';
   npSub.textContent = track.subtitle || '';
-  if (track.thumb) npArt.src = track.thumb;
+  npArt.src = track.thumb || FALLBACK_ART;
 
   const gen = Number(curState.stream_gen || 0);
   if (!shouldPlay) {
-    if (!audio.paused) audio.pause();
+    liveStream.stop();
     return syncPlayButton();
   }
   if (gen !== curStreamGen || !audio.src || audio.paused) {
     curStreamGen = gen;
     streamHasStarted = false;
-    // Flush Chromium's internal <audio> buffer before opening the new generation
-    audio.pause();
-    audio.removeAttribute('src');
-    const sep = tokQ ? '&' : '?';
-    audio.src = `/car/stream/live.ogg${tokQ}${sep}g=${gen}&t=${Date.now()}`;
-    audio.play().catch((err) => {
-      syncPlayButton();
-      if (err && err.name === 'NotAllowedError') showToast('Tap Play once to enable audio in this tab');
-    });
+    liveStream.start(gen);
   }
   syncPlayButton();
 }
@@ -342,21 +364,21 @@ function updateFsIcon() {
   btn.innerHTML = icon((nativeFsVerified || isScreenFilled()) ? 'fs-exit' : 'fs-enter');
 }
 
-function applyTheme(announce = false) {
-  const pref = localStorage.getItem(THEME_KEY) || 'auto';
-  const effective = pref === 'auto' ? (themeMql && themeMql.matches ? 'light' : 'dark') : pref;
-  document.documentElement.dataset.theme = effective;
-  const btn = $('themeBtn');
-  if (btn) btn.innerHTML = icon(effective === 'light' ? 'sun' : 'moon');
-  const frame = $('remoteFrame');
-  if (frame && frame.contentWindow) {
-    try { frame.contentWindow.postMessage({type: 'plexcast_theme', pref}, location.origin); } catch {}
-  }
-  if (announce) {
-    const label = pref === 'auto' ? `Auto (${effective === 'light' ? 'Day' : 'Night'})` : (pref === 'light' ? 'Day' : 'Night');
-    showToast('Theme: ' + label);
-  }
-}
+const theme = createTheme({
+  onApply: ({pref, effective, announce}) => {
+    const btn = $('themeBtn');
+    if (btn) btn.innerHTML = icon(effective === 'light' ? 'sun' : 'moon');
+    const frame = $('remoteFrame');
+    if (frame && frame.contentWindow) {
+      try { frame.contentWindow.postMessage({type: 'plexcast_theme', pref}, location.origin); } catch {}
+    }
+    if (announce) {
+      const label = pref === 'auto' ? `Auto (${effective === 'light' ? 'Day' : 'Night'})` : (pref === 'light' ? 'Day' : 'Night');
+      showToast('Theme: ' + label);
+    }
+  },
+});
+const cycleTheme = () => theme.cycle();
 
 /* --- Event Handlers & Controls --- */
 const toggleTimeMode = () => { showRemaining = !showRemaining; updateTimelineUI(); };
@@ -365,7 +387,7 @@ const handleNext = () => wsSend({type: 'control', action: 'next'});
 const handlePrev = () => wsSend({type: 'control', action: 'prev'});
 
 function selectHistoryTrack(idx) {
-  const trk = trackHistory[idx];
+  const trk = (curState.history || [])[idx];
   if (trk) wsSend({type: 'now_playing', track: trk, playing: true});
 }
 
@@ -416,34 +438,7 @@ function toggleRemoteMode() {
   }
 }
 
-function cycleTheme() {
-  const cur = localStorage.getItem(THEME_KEY) || 'auto';
-  localStorage.setItem(THEME_KEY, cur === 'auto' ? 'light' : (cur === 'light' ? 'dark' : 'auto'));
-  applyTheme(true);
-}
-
-/* --- Async API, Pairing & WebSocket --- */
-async function loadTrackInsights(track) {
-  const tid = track && (track.track_id || track.ratingKey) ? String(track.track_id || track.ratingKey) : '';
-  if (tid === insightsTrackKey) return;
-  insightsTrackKey = tid;
-  insightsData = null;
-  revealedBubbles = [];
-  pendingBubbles = [];
-  if (activeTab === 'now') renderTab();
-  if (!tid) return;
-  try {
-    const r = await fetch(`/car/api/track-insights/${encodeURIComponent(tid)}${tokQ}`);
-    if (!r.ok || insightsTrackKey !== tid) return;
-    const data = await r.json();
-    if (insightsTrackKey !== tid) return;
-    insightsData = data;
-    if (data.art_url && !track.thumb) npArt.src = data.art_url;
-    scheduleVh1Bubbles(data.bubbles || [], data.duration_ms || 210000);
-    if (activeTab === 'now') renderTab();
-  } catch {}
-}
-
+/* --- Async Pairing & WebSocket --- */
 async function startPairing() {
   if (pairTimer) clearInterval(pairTimer);
   lockEl.classList.remove('hidden');
@@ -523,24 +518,31 @@ function connectWS() {
   ws = new WebSocket(`${proto}//${location.host}/car/ws${tokQ}${tokQ ? '&' : '?'}role=player`);
   ws.onopen = () => {
     wsBadge.textContent = 'Live';
-    if (trackHistory.length) wsSend({type: 'history_sync', history: trackHistory});
   };
   ws.onmessage = (e) => {
     const msg = JSON.parse(e.data);
     if (msg.type === 'state') {
       render(msg.state);
     } else if (msg.type === 'heartbeat') {
+      if (msg.stream_gen != null && Number(msg.stream_gen) !== curStreamGen && curState.playing && activeTrack()) {
+        curState.stream_gen = Number(msg.stream_gen);
+        syncAudioStream(activeTrack(), true);
+      }
+      if (msg.track_start_stream_ms != null) {
+        trackStartStreamMs = Number(msg.track_start_stream_ms) || 0;
+      }
       stateBaseOffsetMs = Number(msg.position_ms || 0);
       stateSyncedAtMs = Date.now();
       updateTimelineUI();
       if ('mediaSession' in navigator && typeof navigator.mediaSession.setPositionState === 'function') {
         const durSec = Number(msg.duration_ms || 0) / 1000;
+        const posSec = getEstimatedPosMs() / 1000;
         if (durSec > 0) {
           try {
             navigator.mediaSession.setPositionState({
               duration: durSec,
               playbackRate: msg.playing ? 1.0 : 0.0,
-              position: Math.min(durSec, Math.max(0, stateBaseOffsetMs / 1000)),
+              position: Math.min(durSec, Math.max(0, posSec)),
             });
           } catch {}
         }
@@ -568,28 +570,12 @@ audio.addEventListener('playing', () => {
 audio.addEventListener('pause', () => {
   if (streamHasStarted) { stateBaseOffsetMs = getEstimatedPosMs(); stateSyncedAtMs = Date.now(); }
 });
-audio.addEventListener('error', () => {
-  const err = audio.error;
-  wsSend({
-    type: 'player_error',
-    event: 'error',
-    code: err ? err.code : null,
-    message: err ? (err.message || '') : '',
-    gen: curStreamGen,
-  });
-  if (curState.playing) setTimeout(() => { curStreamGen = -1; syncAudioStream(activeTrack(), true); }, 1500);
-});
-audio.addEventListener('ended', () => {
-  if (!curState.playing) return;
-  wsSend({type: 'player_error', event: 'ended', code: null, message: 'live stream ended unexpectedly', gen: curStreamGen});
-  setTimeout(() => { if (curState.playing) { curStreamGen = -1; syncAudioStream(activeTrack(), true); } }, 1500);
-});
+npArt.onerror = () => { if (!npArt.src.endsWith(FALLBACK_ART)) npArt.src = FALLBACK_ART; };
+liveStream.bindAudioEvents(() => !!curState.playing);
 
 document.addEventListener('fullscreenchange', updateFsIcon);
 document.addEventListener('webkitfullscreenchange', updateFsIcon);
 window.addEventListener('resize', updateFsIcon);
-if (themeMql && themeMql.addEventListener) themeMql.addEventListener('change', () => applyTheme(false));
-window.addEventListener('storage', (e) => { if (e.key === THEME_KEY) applyTheme(false); });
 
 // Unlock browser autoplay on first user gesture
 document.addEventListener('pointerdown', () => {
@@ -601,8 +587,7 @@ document.addEventListener('pointerdown', () => {
   }
 }, {passive: true});
 
-setInterval(updateTimelineUI, 500);
-applyTheme(false);
+setInterval(() => { liveStream.tick(!!curState.playing); updateTimelineUI(); }, 500);
 
 (async () => {
   syncPlayButton();

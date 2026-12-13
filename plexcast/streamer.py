@@ -1,4 +1,10 @@
-"""Shared playback state, WebSocket hub, and Icecast-style continuous Ogg/Opus ffmpeg broadcaster."""
+"""Shared playback state, WebSocket room, and continuous WebM/Opus audio belt.
+
+Concepts:
+  - ClientHub  : Connected WebSocket clients & players; fans out JSON events and prunes dead sockets.
+  - AudioBelt  : Persistent WebM/Opus ffmpeg encoder, EBML Cluster ring/fanout, and monotonic belt clock.
+  - HubState   : Coordinates the playback deck (queue, history, OCC queue_rev, auto-radio) with Room + Belt.
+"""
 
 from __future__ import annotations
 
@@ -14,27 +20,204 @@ from fastapi import WebSocket
 from plexcast.config import Settings, logger
 from plexcast.providers.base import MusicProvider
 
-PCM_SILENCE_CHUNK = b"\x00" * (48000 * 2 * 2 // 5)  # 200ms of 48kHz stereo s16le silence
+PCM_RATE_BPS = 192000                                 # 48kHz * 2ch * 2B (s16le)
+PCM_CHUNK_BYTES = PCM_RATE_BPS // 10                  # 100ms decode slice
+PCM_SILENCE_CHUNK = b"\x00" * (PCM_RATE_BPS // 5)     # 200ms silence while paused
+WEBM_CLUSTER_ID = b"\x1f\x43\xb6\x75"                 # EBML Cluster element ID
+WEBM_HEADER_MAX_BYTES = 262144                        # Guard against broken ffmpeg output
+PREROLL_BURST_MS = 1800                               # Initial burst so MSE fills buffer in ~100ms
+HEARTBEAT_INTERVAL_S = 7.5
+IDLE_GRACE_S = 5.0                                    # Keep encoder alive across brief reconnects
+MAX_HISTORY = 100
+
+
+async def _kill_proc(proc: asyncio.subprocess.Process | None) -> None:
+    if proc and proc.returncode is None:
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
+        try:
+            await proc.wait()
+        except Exception as exc:
+            logger.debug("Subprocess wait error: %s", exc)
+
+
+@dataclass
+class ClientHub:
+    """WebSocket room managing connected players and remotes."""
+
+    clients: set[WebSocket] = field(default_factory=set)
+    players: set[WebSocket] = field(default_factory=set)
+
+    @property
+    def has_player(self) -> bool:
+        return bool(self.players)
+
+    async def send_all(self, msg: dict[str, Any]) -> None:
+        if not self.clients:
+            return
+        payload = json.dumps(msg)
+        dead: list[WebSocket] = []
+        for ws in list(self.clients):
+            try:
+                await ws.send_text(payload)
+            except Exception as exc:
+                logger.debug("Dropping dead WebSocket client: %s", exc)
+                dead.append(ws)
+        for ws in dead:
+            self.clients.discard(ws)
+            self.players.discard(ws)
+
+
+@dataclass
+class AudioBelt:
+    """Continuous WebM/Opus ffmpeg encoder, EBML Cluster fanout, and monotonic belt clock."""
+
+    bitrate: str
+    subs: set[asyncio.Queue[bytes]] = field(default_factory=set)
+    ring: deque[bytes] = field(default_factory=lambda: deque(maxlen=4))
+    header: bytes = b""
+    enc: asyncio.subprocess.Process | None = None
+    reader_task: asyncio.Task[Any] | None = None
+    primed: bool = False
+    pcm_bytes: int = 0
+
+    @property
+    def has_listeners(self) -> bool:
+        return bool(self.subs)
+
+    @property
+    def belt_ms(self) -> int:
+        return int((self.pcm_bytes * 1000) / float(PCM_RATE_BPS))
+
+    def push(self, chunk: bytes, cache: bool = True) -> None:
+        if cache:
+            self.ring.append(chunk)
+        for q in list(self.subs):
+            if q.full():
+                try:
+                    q.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+            try:
+                q.put_nowait(chunk)
+            except asyncio.QueueFull:
+                pass
+
+    def close_stale_subs(self) -> None:
+        """Close current listeners with an EOF sentinel so new tracks never bleed into dying connections."""
+        stale = list(self.subs)
+        self.subs.clear()
+        for q in stale:
+            while not q.empty():
+                try:
+                    q.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+            try:
+                q.put_nowait(b"")
+            except asyncio.QueueFull:
+                pass
+
+    def reset_nowait(self) -> None:
+        """Synchronously invalidate belt buffers, listeners, and encoder on stream generation bump."""
+        self.pcm_bytes = 0
+        self.ring.clear()
+        self.header = b""
+        self.close_stale_subs()
+        if self.enc and self.enc.returncode is None:
+            try:
+                self.enc.kill()
+            except ProcessLookupError:
+                pass
+
+    async def stop(self) -> None:
+        if self.reader_task and not self.reader_task.done():
+            self.reader_task.cancel()
+            try:
+                await self.reader_task
+            except asyncio.CancelledError:
+                pass
+        await _kill_proc(self.enc)
+        self.enc = None
+        self.primed = False
+        self.pcm_bytes = 0
+
+    async def read_clusters(self, enc: asyncio.subprocess.Process) -> None:
+        """Split persistent WebM/Opus encoder stdout into Init Segment + EBML Clusters."""
+        if enc.stdout is None:
+            return
+        buf = b""
+        got_header = False
+        while self.enc is enc:
+            chunk = await enc.stdout.read(8192)
+            if not chunk or self.enc is not enc:
+                break
+            buf += chunk
+            while self.enc is enc:
+                if not got_header:
+                    idx = buf.find(WEBM_CLUSTER_ID)
+                    if idx < 0:
+                        if len(buf) > WEBM_HEADER_MAX_BYTES:
+                            logger.warning("WebM encoder produced >256KB without Cluster ID; aborting reader")
+                            return
+                        break
+                    if idx > 0 and self.enc is enc:
+                        self.header = buf[:idx]
+                        got_header = True
+                    buf = buf[idx:]
+                nxt = buf.find(WEBM_CLUSTER_ID, 4)
+                if nxt < 0:
+                    break
+                cluster = buf[:nxt]
+                buf = buf[nxt:]
+                if self.enc is enc:
+                    self.push(cluster, cache=True)
+
+    async def ensure_encoder(self) -> asyncio.subprocess.Process:
+        if self.enc and self.enc.returncode is None:
+            return self.enc
+        self.header = b""
+        self.ring.clear()
+        enc = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-hide_banner", "-loglevel", "error",
+            "-fflags", "+nobuffer", "-flags", "+low_delay",
+            "-probesize", "32", "-analyzeduration", "0",
+            "-f", "s16le", "-ar", "48000", "-ac", "2", "-i", "pipe:0",
+            "-c:a", "libopus", "-b:a", self.bitrate, "-vbr", "on", "-application", "audio",
+            "-cluster_time_limit", "500", "-cluster_size_limit", "65536", "-live", "1",
+            "-flush_packets", "1", "-f", "webm", "pipe:1",
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        self.enc = enc
+        self.reader_task = asyncio.create_task(self.read_clusters(enc))
+        return enc
+
+    async def write_pcm(self, pcm: bytes) -> int:
+        enc = await self.ensure_encoder()
+        if enc.stdin is None:
+            raise RuntimeError("WebM encoder stdin unavailable")
+        enc.stdin.write(pcm)
+        await enc.stdin.drain()
+        self.pcm_bytes += len(pcm)
+        return self.belt_ms
 
 
 @dataclass
 class HubState:
-    """Shared real-time playback state, WebSocket hub & continuous Ogg/Opus broadcaster."""
+    """Backend-mastered playback deck coordinating ClientHub (WS room) and AudioBelt (WebM/Opus)."""
 
     cfg: Settings
     provider: MusicProvider
-    ws_clients: set[WebSocket] = field(default_factory=set)
-    ws_players: set[WebSocket] = field(default_factory=set)
-    stream_subs: set[asyncio.Queue[bytes]] = field(default_factory=set)
-    stream_ring: deque[bytes] = field(default_factory=lambda: deque(maxlen=4))
-    ogg_header: bytes = b""
+    room: ClientHub = field(default_factory=ClientHub)
+    belt: AudioBelt = field(init=False)
     active_decoder: asyncio.subprocess.Process | None = None
-    encoder_proc: asyncio.subprocess.Process | None = None
     producer_task: asyncio.Task[Any] | None = None
-    encoder_reader_task: asyncio.Task[Any] | None = None
     _stream_event: asyncio.Event | None = None
     _state_lock: asyncio.Lock | None = None
-    _encoder_primed: bool = False
     _scrobbled_token: str = ""
     data: dict[str, Any] = field(
         default_factory=lambda: {
@@ -48,6 +231,8 @@ class HubState:
             "player_connected": False,
             "stream_gen": 0,
             "queue_rev": 0,
+            "stream_audio_ms": 0,
+            "track_start_stream_ms": 0,
             "track_offset_ms": 0,
             "track_started_at": 0.0,
             "status_text": "Ready",
@@ -55,80 +240,108 @@ class HubState:
         }
     )
 
+    def __post_init__(self) -> None:
+        self.belt = AudioBelt(bitrate=self.cfg.stream_bitrate)
+        self.data["history"] = self._load_history()
+
+    def _load_history(self) -> list[dict[str, Any]]:
+        path = self.cfg.history_file
+        if not path.exists():
+            return []
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, list):
+                return [x for x in raw[-MAX_HISTORY:] if isinstance(x, dict) and x.get("track_id")]
+        except Exception as exc:
+            logger.warning("Failed to load history from %s: %s", path, exc)
+        return []
+
+    def _save_history(self) -> None:
+        path = self.cfg.history_file
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.data["history"][-MAX_HISTORY:]), encoding="utf-8")
+            tmp.replace(path)
+        except OSError as exc:
+            logger.debug("Could not persist history to %s: %s", path, exc)
+
+    # Convenience aliases for routes & tests
+    @property
+    def ws_clients(self) -> set[WebSocket]:
+        return self.room.clients
+
+    @property
+    def ws_players(self) -> set[WebSocket]:
+        return self.room.players
+
+    @property
+    def stream_subs(self) -> set[asyncio.Queue[bytes]]:
+        return self.belt.subs
+
+    @property
+    def stream_ring(self) -> deque[bytes]:
+        return self.belt.ring
+
+    @property
+    def webm_header(self) -> bytes:
+        return self.belt.header
+
+    @webm_header.setter
+    def webm_header(self, val: bytes) -> None:
+        self.belt.header = val
+
+    @property
+    def encoder_proc(self) -> asyncio.subprocess.Process | None:
+        return self.belt.enc
+
+    @encoder_proc.setter
+    def encoder_proc(self, val: asyncio.subprocess.Process | None) -> None:
+        self.belt.enc = val
+
+    async def _read_webm_clusters(self, enc: asyncio.subprocess.Process) -> None:
+        await self.belt.read_clusters(enc)
+
+    def has_listeners(self) -> bool:
+        return self.belt.has_listeners
+
     def lock(self) -> asyncio.Lock:
         if self._state_lock is None:
             self._state_lock = asyncio.Lock()
         return self._state_lock
-
-    def start(self) -> None:
-        self.producer_task = asyncio.create_task(self._icecast_producer())
-
-    async def stop(self) -> None:
-        for task in (self.producer_task, self.encoder_reader_task):
-            if task and not task.done():
-                task.cancel()
-                try:
-                    await task
-                except asyncio.CancelledError:
-                    pass
-        for proc in (self.active_decoder, self.encoder_proc):
-            if proc and proc.returncode is None:
-                try:
-                    proc.kill()
-                except ProcessLookupError:
-                    pass
-                try:
-                    await proc.wait()
-                except Exception as exc:
-                    logger.debug("Subprocess wait error during shutdown: %s", exc)
-        self.active_decoder = None
-        self.encoder_proc = None
 
     def event(self) -> asyncio.Event:
         if self._stream_event is None:
             self._stream_event = asyncio.Event()
         return self._stream_event
 
+    def start(self) -> None:
+        self.producer_task = asyncio.create_task(self._run_belt_producer())
+
+    async def stop(self) -> None:
+        if self.producer_task and not self.producer_task.done():
+            self.producer_task.cancel()
+            try:
+                await self.producer_task
+            except asyncio.CancelledError:
+                pass
+        await _kill_proc(self.active_decoder)
+        self.active_decoder = None
+        await self.belt.stop()
+
     def bump_stream(self) -> None:
         self.data["stream_gen"] = int(self.data.get("stream_gen", 0)) + 1
-        self.stream_ring.clear()
-        self.ogg_header = b""
-        # Close stale listeners with an EOF sentinel so the new track never plays into a dying connection
-        stale = list(self.stream_subs)
-        self.stream_subs.clear()
-        for q in stale:
-            while not q.empty():
-                try:
-                    q.get_nowait()
-                except asyncio.QueueEmpty:
-                    break
+        self.data["stream_audio_ms"] = 0
+        self.data["track_start_stream_ms"] = -int(self.data.get("track_offset_ms", 0) or 0)
+        self.belt.reset_nowait()
+        if self.active_decoder and self.active_decoder.returncode is None:
             try:
-                q.put_nowait(b"")
-            except asyncio.QueueFull:
+                self.active_decoder.kill()
+            except ProcessLookupError:
                 pass
-        for proc in (self.active_decoder, self.encoder_proc):
-            if proc and proc.returncode is None:
-                try:
-                    proc.kill()
-                except ProcessLookupError:
-                    pass
         ev = self.event()
         ev.set()
         ev.clear()
-
-    def push_audio_chunk(self, chunk: bytes, cache: bool = True) -> None:
-        if cache:
-            self.stream_ring.append(chunk)
-        for q in list(self.stream_subs):
-            if q.full():
-                try:
-                    q.get_nowait()
-                except asyncio.QueueEmpty:
-                    pass
-            try:
-                q.put_nowait(chunk)
-            except asyncio.QueueFull:
-                pass
 
     def record_history(self, trk: dict[str, Any] | None) -> None:
         if not trk or not trk.get("track_id"):
@@ -136,12 +349,13 @@ class HubState:
         hist = self.data["history"]
         if hist and hist[-1].get("track_id") == trk["track_id"]:
             return
-        hist.append({k: trk.get(k, "") for k in ("track_id", "kind", "title", "artist", "album", "subtitle", "duration_ms", "thumb", "stream_url", "part_key")})
-        if len(hist) > 100:
-            self.data["history"] = hist[-100:]
+        keys = ("track_id", "kind", "title", "artist", "album", "subtitle", "duration_ms", "thumb", "stream_url", "part_key")
+        hist.append({k: trk.get(k, "") for k in keys})
+        if len(hist) > MAX_HISTORY:
+            self.data["history"] = hist[-MAX_HISTORY:]
+        self._save_history()
 
     def _maybe_scrobble(self, trk: dict[str, Any] | None, token: str) -> None:
-        """Fire-and-forget scrobble once per track play instance."""
         if not trk or not trk.get("track_id") or not token or self._scrobbled_token == token:
             return
         self._scrobbled_token = token
@@ -162,59 +376,42 @@ class HubState:
         self.data["track_offset_ms"] = max(0, int(offset_ms))
         self.data["track_started_at"] = time.time() if playing else 0.0
 
+    def _bump_queue_rev(self) -> int:
+        self.data["queue_rev"] = int(self.data.get("queue_rev", 0)) + 1
+        return self.data["queue_rev"]
+
     async def broadcast_heartbeat(self, position_ms: int) -> None:
-        """Emit a lightweight playback-time heartbeat so player & remote timelines stay sample-accurate."""
-        if not self.ws_clients:
-            return
+        """Emit a lightweight belt-clock heartbeat so player & remote timelines stay sample-accurate."""
         cur = self.current_track()
         dur = int((cur or {}).get("duration_ms", 0) or 0)
         pos = max(0, min(position_ms, dur)) if dur > 0 else max(0, position_ms)
-        payload = json.dumps(
+        await self.room.send_all(
             {
                 "type": "heartbeat",
                 "track_id": (cur or {}).get("track_id", ""),
                 "position_ms": pos,
                 "duration_ms": dur,
+                "stream_gen": int(self.data.get("stream_gen", 0)),
+                "stream_audio_ms": int(self.data.get("stream_audio_ms", 0)),
+                "track_start_stream_ms": int(self.data.get("track_start_stream_ms", 0)),
                 "playing": bool(self.data.get("playing")),
                 "server_now": time.time(),
             }
         )
-        dead: list[WebSocket] = []
-        for ws in list(self.ws_clients):
-            try:
-                await ws.send_text(payload)
-            except Exception as exc:
-                logger.debug("Dropping dead WebSocket client: %s", exc)
-                dead.append(ws)
-        for ws in dead:
-            self.ws_clients.discard(ws)
-            self.ws_players.discard(ws)
 
     async def broadcast(self) -> None:
-        self.data["player_connected"] = len(self.ws_players) > 0
-        self.data["server_now"] = time.time()
-        self.data["updated_at"] = self.data["server_now"]
-        payload = json.dumps({"type": "state", "state": self.data})
-        dead: list[WebSocket] = []
-        for ws in list(self.ws_clients):
-            try:
-                await ws.send_text(payload)
-            except Exception as exc:
-                logger.debug("Dropping dead WebSocket client: %s", exc)
-                dead.append(ws)
-        for ws in dead:
-            self.ws_clients.discard(ws)
-            self.ws_players.discard(ws)
+        now = time.time()
+        self.data["player_connected"] = self.room.has_player
+        self.data["server_now"] = now
+        self.data["updated_at"] = now
+        await self.room.send_all({"type": "state", "state": self.data})
 
-    def _bump_queue_rev(self) -> int:
-        self.data["queue_rev"] = int(self.data.get("queue_rev", 0)) + 1
-        return self.data["queue_rev"]
+    # --- Deck Mutations (OCC Proposals & Queue Controls) ---
 
     async def propose_remove_queue_item(self, expected_rev: int, index: int, track_id: str = "") -> tuple[bool, str]:
         """Optimistic concurrency proposal: delete a single queued item only if rev and identity match."""
         async with self.lock():
-            cur_rev = int(self.data.get("queue_rev", 0))
-            if expected_rev != cur_rev:
+            if expected_rev != int(self.data.get("queue_rev", 0)):
                 return (False, "Queue changed — refreshed")
             q = self.data["queue"]
             if index < 0 or index >= len(q):
@@ -229,8 +426,7 @@ class HubState:
     async def propose_clear_queue(self, expected_rev: int) -> tuple[bool, str]:
         """Optimistic concurrency proposal: clear upcoming queue only if caller observed latest rev."""
         async with self.lock():
-            cur_rev = int(self.data.get("queue_rev", 0))
-            if expected_rev != cur_rev:
+            if expected_rev != int(self.data.get("queue_rev", 0)):
                 return (False, "Queue changed — refreshed")
             if self.data["queue"]:
                 self.data["queue"] = []
@@ -261,7 +457,6 @@ class HubState:
                 self.record_history(prev)
             self.data["override_track"] = None
             self.data["current_track"] = tracks[0]
-            # Prepend any remaining tracks ahead of the existing queue so nothing in the queue is lost
             if len(tracks) > 1:
                 self.data["queue"] = list(tracks[1:]) + self.data["queue"]
                 self._bump_queue_rev()
@@ -281,10 +476,9 @@ class HubState:
             self.record_history(prev)
         idx = max(0, min(start_index, len(tracks) - 1))
         active = tracks[idx]
-        upcoming = tracks[idx + 1 :]
         self.data.update(
             current_track=active,
-            queue=upcoming,
+            queue=tracks[idx + 1 :],
             carousel=tracks[:18],
             current_index=0,
             override_track=None,
@@ -295,6 +489,8 @@ class HubState:
         self._reset_clock(0, playing=True)
         if bump:
             self.bump_stream()
+        else:
+            self.data["track_start_stream_ms"] = int(self.data.get("stream_audio_ms", 0))
         await self.broadcast()
 
     async def set_override_track(self, trk: dict[str, Any], playing: bool = True) -> None:
@@ -306,20 +502,6 @@ class HubState:
             self.bump_stream()
             await self.broadcast()
 
-    async def sync_history(self, items: list[dict[str, Any]]) -> None:
-        safe_keys = ("kind", "title", "artist", "album", "subtitle", "duration_ms", "thumb")
-        sanitized: list[dict[str, Any]] = []
-        for item in items[-100:]:
-            if not isinstance(item, dict):
-                continue
-            tid = str(item.get("track_id") or item.get("ratingKey") or "")
-            if not tid.isdigit():
-                continue
-            sanitized.append({"track_id": tid, **{k: item.get(k, "") for k in safe_keys}})
-        async with self.lock():
-            self.data["history"] = sanitized
-            await self.broadcast()
-
     async def _start_auto_radio_locked(self, bump: bool) -> bool:
         seeds = [t["track_id"] for t in self.data["history"][-10:] if t.get("track_id")]
         cur = self.current_track()
@@ -329,6 +511,36 @@ class HubState:
         if tracks:
             await self._set_queue_locked(tracks, 0, "Auto Radio · Based on recent tracks", bump=bump)
             return True
+        return False
+
+    async def _advance_locked(self, *, bump: bool) -> bool:
+        """Advance past override/current track to next queued item or auto-radio. Returns True if already broadcast."""
+        q = self.data["queue"]
+        if self.data.get("override_track"):
+            self.data["override_track"] = None
+            if not self.data.get("current_track"):
+                if q:
+                    self.data["current_track"] = q.pop(0)
+                    self._bump_queue_rev()
+                elif await self._start_auto_radio_locked(bump=bump):
+                    return True
+                else:
+                    self.data["playing"] = False
+                    self._reset_clock(0, playing=False)
+                    return False
+        else:
+            self.record_history(self.data.get("current_track"))
+            if q:
+                self.data["current_track"] = q.pop(0)
+                self._bump_queue_rev()
+            elif await self._start_auto_radio_locked(bump=bump):
+                return True
+            else:
+                self.data["playing"] = False
+                self._reset_clock(0, playing=False)
+                return False
+        self.data["playing"] = True
+        self._reset_clock(0, playing=True)
         return False
 
     async def apply_control(self, action: str, index: int = 0, position_ms: int = 0) -> None:
@@ -348,28 +560,8 @@ class HubState:
                 pos = max(0, min(int(position_ms), dur)) if dur > 0 else max(0, int(position_ms))
                 self._reset_clock(pos, playing=bool(self.data["playing"]))
             elif action == "next":
-                if self.data.get("override_track"):
-                    self.data["override_track"] = None
-                    if not self.data.get("current_track"):
-                        if q:
-                            self.data["current_track"] = q.pop(0)
-                            self._bump_queue_rev()
-                        elif await self._start_auto_radio_locked(bump=True):
-                            return
-                    self.data["playing"] = True
-                    self._reset_clock(0, playing=True)
-                else:
-                    self.record_history(self.data.get("current_track"))
-                    if q:
-                        self.data["current_track"] = q.pop(0)
-                        self._bump_queue_rev()
-                        self.data["playing"] = True
-                        self._reset_clock(0, playing=True)
-                    elif await self._start_auto_radio_locked(bump=True):
-                        return
-                    else:
-                        self.data["playing"] = False
-                        self._reset_clock(0, playing=False)
+                if await self._advance_locked(bump=True):
+                    return
             elif action == "prev":
                 self.data["override_track"] = None
                 hist = self.data["history"]
@@ -378,8 +570,14 @@ class HubState:
                         q.insert(0, self.data["current_track"])
                         self._bump_queue_rev()
                     self.data["current_track"] = hist.pop()
+                    self._save_history()
                     self.data["playing"] = True
                     self._reset_clock(0, playing=True)
+            elif action == "clear_history":
+                self.data["history"] = []
+                self._save_history()
+                await self.broadcast()
+                return
             elif action in ("queue_pick", "track_index") and q and 0 <= index < len(q):
                 if not self.data.get("override_track"):
                     self.record_history(self.data.get("current_track"))
@@ -396,140 +594,65 @@ class HubState:
             await self.broadcast()
 
     async def advance_after_track_end(self) -> None:
-        """Called by the live Opus stream when the current track finishes naturally (even when browser is minimized)."""
+        """Called by the belt producer when the current track finishes naturally."""
         async with self.lock():
-            q = self.data["queue"]
-            if self.data.get("override_track"):
-                self.data["override_track"] = None
-                if not self.data.get("current_track"):
-                    if q:
-                        self.data["current_track"] = q.pop(0)
-                        self._bump_queue_rev()
-                    else:
-                        if not await self._start_auto_radio_locked(bump=False):
-                            self.data["playing"] = False
-                            self._reset_clock(0, playing=False)
-                            await self.broadcast()
-                        return
-            else:
-                self.record_history(self.data.get("current_track"))
-                if q:
-                    self.data["current_track"] = q.pop(0)
-                    self._bump_queue_rev()
-                else:
-                    if not await self._start_auto_radio_locked(bump=False):
-                        self.data["playing"] = False
-                        self._reset_clock(0, playing=False)
-                        await self.broadcast()
-                    return
-            self._reset_clock(0, playing=True)
+            if await self._advance_locked(bump=False):
+                return
+            self.data["track_start_stream_ms"] = int(self.data.get("stream_audio_ms", 0))
             cur = self.current_track()
-            if cur:
+            if cur and self.data["playing"]:
                 self.data["status_text"] = f"Playing {cur['title']}"
             await self.broadcast()
 
-    async def _read_ogg_pages(self, enc: asyncio.subprocess.Process) -> None:
-        """Split persistent Opus encoder stdout into Ogg pages; ignore any bytes if this encoder was superseded."""
-        if enc.stdout is None:
-            return
-        buf = b""
-        header_pages: list[bytes] = []
-        while self.encoder_proc is enc:
-            chunk = await enc.stdout.read(8192)
-            if not chunk or self.encoder_proc is not enc:
-                break
-            buf += chunk
-            while self.encoder_proc is enc:
-                idx = buf.find(b"OggS")
-                if idx < 0:
-                    buf = b""
-                    break
-                if idx > 0:
-                    buf = buf[idx:]
-                nxt = buf.find(b"OggS", 4)
-                if nxt < 0:
-                    break
-                page = buf[:nxt]
-                buf = buf[nxt:]
-                if len(header_pages) < 2:
-                    header_pages.append(page)
-                    if len(header_pages) == 2 and self.encoder_proc is enc:
-                        self.ogg_header = b"".join(header_pages)
-                elif self.encoder_proc is enc:
-                    self.push_audio_chunk(page, cache=True)
+    # --- Background Belt Producer ---
 
-    async def _ensure_opus_encoder(self) -> asyncio.subprocess.Process:
-        if self.encoder_proc and self.encoder_proc.returncode is None:
-            return self.encoder_proc
-        self.ogg_header = b""
-        self.stream_ring.clear()
-        self._encoder_primed = False
-        enc = await asyncio.create_subprocess_exec(
-            "ffmpeg", "-hide_banner", "-loglevel", "error",
-            "-fflags", "+nobuffer", "-flags", "+low_delay",
-            "-probesize", "32", "-analyzeduration", "0",
-            "-f", "s16le", "-ar", "48000", "-ac", "2", "-i", "pipe:0",
-            "-c:a", "libopus", "-b:a", self.cfg.stream_bitrate, "-vbr", "on", "-application", "audio",
-            "-page_duration", "200000", "-flush_packets", "1", "-f", "ogg", "pipe:1",
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
-        self.encoder_proc = enc
-        self.encoder_reader_task = asyncio.create_task(self._read_ogg_pages(enc))
-        return enc
-
-    async def _icecast_producer(self) -> None:
-        """Single background PCM -> persistent Ogg/Opus broadcaster shared by all /car/stream/live.ogg listeners."""
+    async def _run_belt_producer(self) -> None:
+        """Single background PCM decoder -> persistent WebM/Opus belt shared by all listeners."""
         while True:
             try:
-                if not self.stream_subs:
-                    if self.encoder_proc and self.encoder_proc.returncode is None:
+                if not self.belt.has_listeners:
+                    # Keep encoder alive for IDLE_GRACE_S so brief reconnects rejoin without resetting the belt.
+                    if self.belt.enc is not None:
                         try:
-                            self.encoder_proc.kill()
-                        except ProcessLookupError:
+                            await asyncio.wait_for(self.event().wait(), timeout=IDLE_GRACE_S)
+                        except asyncio.TimeoutError:
                             pass
-                        await self.encoder_proc.wait()
-                        self.encoder_proc = None
+                        if self.belt.has_listeners:
+                            continue
+                        await self.belt.stop()
+                        self.data["stream_audio_ms"] = 0
+                        self.data["stream_gen"] = int(self.data.get("stream_gen", 0)) + 1
+                        await self.broadcast()
+                        continue
                     try:
                         await asyncio.wait_for(self.event().wait(), timeout=1.0)
                     except asyncio.TimeoutError:
                         pass
                     continue
 
-                enc = await self._ensure_opus_encoder()
-                if enc.stdin is None:
-                    raise RuntimeError("Opus encoder stdin unavailable")
                 trk = self.current_track()
                 if not self.data["playing"] or not trk:
-                    enc.stdin.write(PCM_SILENCE_CHUNK)
-                    await enc.stdin.drain()
+                    self.data["stream_audio_ms"] = await self.belt.write_pcm(PCM_SILENCE_CHUNK)
                     try:
                         await asyncio.wait_for(self.event().wait(), timeout=0.2)
                     except asyncio.TimeoutError:
                         pass
                     continue
 
-                gen_before = hub_gen = self.data["stream_gen"]
+                gen = self.data["stream_gen"]
                 src_url, src_headers = await self.provider.resolve_stream_source(trk)
                 if not src_url:
                     await self.advance_after_track_end()
                     continue
 
-                # Use the explicit track_offset_ms (0 for fresh tracks, >0 only for seeks/resumes)
-                # so reconnect/buffering latency never causes -ss to clip the start of a song.
-                start_offset_ms = int(self.data.get("track_offset_ms", 0) or 0)
-                start_sec = start_offset_ms / 1000.0
+                start_ms = int(self.data.get("track_offset_ms", 0) or 0)
                 hdr_str = "".join(f"{k}: {v}\r\n" for k, v in src_headers.items())
-                # Decode without -re and pace in Python: this lets us burst an instant 1.8s
-                # pre-roll into Chromium's <audio> buffer on fresh streams so playback begins
-                # at exact 0:00 in ~100ms instead of sitting silent for 2-3 seconds.
                 ff_args = ["ffmpeg", "-hide_banner", "-loglevel", "error"]
                 if hdr_str:
                     ff_args += ["-headers", hdr_str]
                 ff_args += ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "2"]
-                if start_sec > 0.5:
-                    ff_args += ["-ss", f"{start_sec:.2f}"]
+                if start_ms > 500:
+                    ff_args += ["-ss", f"{start_ms / 1000.0:.2f}"]
                 ff_args += ["-i", src_url, "-vn", "-f", "s16le", "-ar", "48000", "-ac", "2", "pipe:1"]
 
                 dec = await asyncio.create_subprocess_exec(
@@ -540,64 +663,66 @@ class HubState:
                 self.active_decoder = dec
                 interrupted = False
                 pcm_bytes = 0
-                burst_ms = 0 if self._encoder_primed else 1800
+                burst_ms = 0 if self.belt.primed else PREROLL_BURST_MS
                 pace_t0 = 0.0
                 last_hb = 0.0
-                play_token = f"{gen_before}:{trk.get('track_id', '')}"
+                play_token = f"{gen}:{trk.get('track_id', '')}"
                 dur_ms = int(trk.get("duration_ms", 0) or 0)
                 scrobble_at_ms = min(90000, dur_ms // 2) if dur_ms > 0 else 60000
+
+                def still_current() -> bool:
+                    return self.data["stream_gen"] == gen and bool(self.data["playing"])
+
                 try:
                     if dec.stdout is None:
                         raise RuntimeError("Audio decoder stdout unavailable")
-                    while self.stream_subs:
-                        pcm = await dec.stdout.read(19200)  # 100ms of 48kHz stereo s16le
-                        if not pcm:
+                    while self.belt.has_listeners and still_current():
+                        pcm = await dec.stdout.read(PCM_CHUNK_BYTES)
+                        if not pcm or not still_current():
                             break
                         if pcm_bytes == 0:
                             pace_t0 = time.monotonic()
                             last_hb = pace_t0
-                            self._reset_clock(start_offset_ms, playing=True)
-                            await self.broadcast_heartbeat(start_offset_ms)
-                        enc.stdin.write(pcm)
-                        await enc.stdin.drain()
+                            self.data["track_start_stream_ms"] = self.belt.belt_ms - start_ms
+                            self._reset_clock(start_ms, playing=True)
+                            await self.broadcast_heartbeat(start_ms)
+                        self.data["stream_audio_ms"] = await self.belt.write_pcm(pcm)
                         pcm_bytes += len(pcm)
 
-                        audio_ms = (pcm_bytes * 1000) / 192000.0
+                        audio_ms = (pcm_bytes * 1000) / float(PCM_RATE_BPS)
                         if burst_ms and audio_ms >= burst_ms:
-                            self._encoder_primed = True
-                        target_s = max(0.0, (audio_ms - burst_ms) / 1000.0)
-                        sleep_s = target_s - (time.monotonic() - pace_t0)
+                            self.belt.primed = True
+                        sleep_s = max(0.0, (audio_ms - burst_ms) / 1000.0) - (time.monotonic() - pace_t0)
                         if sleep_s > 0.005:
                             await asyncio.sleep(sleep_s)
+                        if not still_current():
+                            break
 
-                        now_mono = time.monotonic()
-                        if now_mono - last_hb >= 7.5:
-                            last_hb = now_mono
-                            heard_ms = start_offset_ms + max(0, int(audio_ms - burst_ms))
+                        now = time.monotonic()
+                        if now - last_hb >= HEARTBEAT_INTERVAL_S:
+                            last_hb = now
+                            heard_ms = start_ms + max(0, int(audio_ms - burst_ms))
                             self._reset_clock(heard_ms, playing=True)
                             await self.broadcast_heartbeat(heard_ms)
                             if (audio_ms - burst_ms) >= scrobble_at_ms:
                                 self._maybe_scrobble(trk, play_token)
-                        if self.data["stream_gen"] != hub_gen or not self.data["playing"]:
-                            interrupted = True
-                            break
-                    if not self.stream_subs:
+                    if not still_current():
                         interrupted = True
+                    elif not self.belt.has_listeners:
+                        interrupted = True
+                        if pcm_bytes > 0:
+                            heard_ms = start_ms + max(0, int((pcm_bytes * 1000) / float(PCM_RATE_BPS) - burst_ms))
+                            self._reset_clock(heard_ms, playing=True)
                 finally:
-                    if dec.returncode is None:
-                        try:
-                            dec.kill()
-                        except ProcessLookupError:
-                            pass
-                    await dec.wait()
+                    await _kill_proc(dec)
                     if self.active_decoder is dec:
                         self.active_decoder = None
 
-                if not interrupted and self.stream_subs and self.data["stream_gen"] == gen_before and self.data["playing"]:
+                if not interrupted and still_current() and self.belt.has_listeners:
                     self._maybe_scrobble(trk, play_token)
                     await self.advance_after_track_end()
             except asyncio.CancelledError:
                 break
             except Exception as exc:
-                logger.warning("Opus Icecast producer error: %s", exc)
+                logger.warning("WebM belt producer error: %s", exc)
                 await asyncio.sleep(0.5)

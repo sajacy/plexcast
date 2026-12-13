@@ -46,7 +46,7 @@ class _StubProvider:
 
 
 class _FakeStdout:
-    """Minimal async stream reader for testing _read_ogg_pages framing."""
+    """Minimal async stream reader for testing _read_webm_clusters framing."""
 
     def __init__(self, chunks: list[bytes]) -> None:
         self._chunks = list(chunks)
@@ -100,7 +100,6 @@ class AuthSecurityTests(unittest.TestCase):
             AuthManager.parse_pair_token(f"https://music.example.com/car/remote?pair={pid}:{code}"),
             (pid, code),
         )
-        self.assertEqual(AuthManager.parse_pair_token(f"CARDJ:{pid}:{code}"), (pid, code))
         self.assertEqual(AuthManager.parse_pair_token(f"{pid}:{code}"), (pid, code))
         with self.assertRaises(HTTPException):
             AuthManager.parse_pair_token("malformed-no-colon")
@@ -169,6 +168,7 @@ class PlexProviderTests(unittest.TestCase):
         self.assertNotIn("{{INLINE_ICONS}}", html)
         self.assertIn(f'href="/car/static/css/player.css?v={ver}"', html)
         self.assertIn(f'<script defer src="/car/static/js/dom.js?v={ver}"></script>', html)
+        self.assertIn(f'<script defer src="/car/static/js/stream_sync.js?v={ver}"></script>', html)
         self.assertIn(f'<script defer src="/car/static/js/player.js?v={ver}"></script>', html)
         self.assertIn(f'<script defer src="/car/visualizers.bundle.js?v={ver}"></script>', html)
 
@@ -242,8 +242,16 @@ if (unique.size !== files.length) {
 
 
 class HubStateTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self._history_file = Path(self._tmp.name) / "history.json"
+
+    def _hub(self) -> HubState:
+        return HubState(cfg=Settings(history_file=self._history_file), provider=_StubProvider())
+
     async def test_queue_next_prev_and_auto_radio(self) -> None:
-        hub = HubState(cfg=Settings(), provider=_StubProvider())
+        hub = self._hub()
         t1 = {"track_id": "1", "title": "One", "artist": "A", "duration_ms": 100000}
         t2 = {"track_id": "2", "title": "Two", "artist": "B", "duration_ms": 100000}
 
@@ -264,13 +272,15 @@ class HubStateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(hub.current_track()["track_id"], "900")
 
     async def test_queue_pick_drops_skipped_items_and_seek_clamps(self) -> None:
-        hub = HubState(cfg=Settings(), provider=_StubProvider())
+        hub = self._hub()
         tracks = [{"track_id": str(i), "title": f"T{i}", "duration_ms": 60000} for i in range(1, 5)]
         await hub.set_queue(tracks, bump=False)
 
         await hub.apply_control("queue_pick", index=1)  # picks T3, drops T2
         self.assertEqual(hub.current_track()["track_id"], "3")
         self.assertEqual([t["track_id"] for t in hub.data["queue"]], ["4"])
+        self.assertEqual(hub.data["track_offset_ms"], 0)
+        self.assertEqual(hub.data["track_start_stream_ms"], 0)
 
         await hub.apply_control("seek", position_ms=999999)
         self.assertEqual(hub.data["track_offset_ms"], 60000)
@@ -278,7 +288,7 @@ class HubStateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(hub.data["track_offset_ms"], 0)
 
     async def test_override_track_preserves_queue_and_resumes_after_end(self) -> None:
-        hub = HubState(cfg=Settings(), provider=_StubProvider())
+        hub = self._hub()
         t1 = {"track_id": "1", "title": "Main", "duration_ms": 100000}
         t2 = {"track_id": "2", "title": "NextUp", "duration_ms": 100000}
         hist_pick = {"track_id": "77", "title": "OldFav", "duration_ms": 100000}
@@ -291,21 +301,29 @@ class HubStateTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(hub.data["override_track"])
         self.assertEqual(hub.current_track()["track_id"], "1")
         self.assertEqual([t["track_id"] for t in hub.data["queue"]], ["2"])
+        self.assertEqual(hub.data["track_start_stream_ms"], hub.data["stream_audio_ms"])
 
-    async def test_history_sync_sanitizes_part_key(self) -> None:
-        hub = HubState(cfg=Settings(), provider=_StubProvider())
-        await hub.sync_history([
-            {"track_id": "42", "title": "Safe", "part_key": "/:/prefs", "stream_url": "evil"},
-            {"ratingKey": "43", "title": "Legacy"},
-            {"track_id": "../bad", "title": "Dropped"},
-        ])
-        self.assertEqual(len(hub.data["history"]), 2)
-        self.assertEqual(hub.data["history"][0]["track_id"], "42")
-        self.assertEqual(hub.data["history"][1]["track_id"], "43")
-        self.assertNotIn("part_key", hub.data["history"][0])
+    async def test_history_persists_across_restarts_and_clears_via_control(self) -> None:
+        hub = self._hub()
+        t1 = {"track_id": "42", "title": "Saved Track", "duration_ms": 100000}
+        t2 = {"track_id": "43", "title": "Next Track", "duration_ms": 100000}
+        await hub.set_queue([t1, t2], bump=False)
+        await hub.apply_control("next")
+        self.assertEqual([h["track_id"] for h in hub.data["history"]], ["42"])
+
+        # Fresh HubState simulates service restart — reloads history from disk
+        restarted = self._hub()
+        self.assertEqual([h["track_id"] for h in restarted.data["history"]], ["42"])
+
+        # clear_history clears both memory and disk without bumping stream_gen
+        gen = restarted.data["stream_gen"]
+        await restarted.apply_control("clear_history")
+        self.assertEqual(restarted.data["history"], [])
+        self.assertEqual(restarted.data["stream_gen"], gen)
+        self.assertEqual(self._hub().data["history"], [])
 
     async def test_bump_stream_sends_eof_sentinel_to_stale_subs(self) -> None:
-        hub = HubState(cfg=Settings(), provider=_StubProvider())
+        hub = self._hub()
         q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=4)
         q.put_nowait(b"old-audio")
         hub.stream_subs.add(q)
@@ -313,41 +331,395 @@ class HubStateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(hub.stream_subs), 0)
         self.assertEqual(q.get_nowait(), b"")
 
-    async def test_read_ogg_pages_splits_headers_and_audio_pages(self) -> None:
-        hub = HubState(cfg=Settings(), provider=_StubProvider())
+    async def test_read_webm_clusters_splits_init_segment_and_clusters(self) -> None:
+        from plexcast.streamer import WEBM_CLUSTER_ID
+
+        hub = self._hub()
         q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=8)
         hub.stream_subs.add(q)
 
-        p1 = b"OggS_OpusHead_1"
-        p2 = b"OggS_OpusTags_2"
-        p3 = b"OggS_AudioPage_3"
-        p4 = b"OggS_AudioPage_4"
-        # Feed split across arbitrary read boundaries + trailing marker to flush p4
-        fake_enc = SimpleNamespace(stdout=_FakeStdout([b"junk" + p1 + p2[:6], p2[6:] + p3 + p4 + b"OggS"]))
+        init_seg = b"\x1a\x45\xdf\xa3_ebml_tracks_header"
+        c1 = WEBM_CLUSTER_ID + b"_cluster_one"
+        c2 = WEBM_CLUSTER_ID + b"_cluster_two"
+        fake_enc = SimpleNamespace(
+            stdout=_FakeStdout([init_seg + c1[:6], c1[6:] + c2 + WEBM_CLUSTER_ID])
+        )
         hub.encoder_proc = fake_enc  # type: ignore[assignment]
 
-        await hub._read_ogg_pages(fake_enc)  # type: ignore[arg-type]
+        await hub._read_webm_clusters(fake_enc)  # type: ignore[arg-type]
 
-        self.assertEqual(hub.ogg_header, p1 + p2)
-        self.assertEqual(q.get_nowait(), p3)
-        self.assertEqual(q.get_nowait(), p4)
+        self.assertEqual(hub.webm_header, init_seg)
+        self.assertEqual(q.get_nowait(), c1)
+        self.assertEqual(q.get_nowait(), c2)
         self.assertTrue(q.empty())
 
-    async def test_read_ogg_pages_ignores_bytes_from_superseded_encoder(self) -> None:
-        hub = HubState(cfg=Settings(), provider=_StubProvider())
+    async def test_read_webm_clusters_ignores_superseded_encoder(self) -> None:
+        from plexcast.streamer import WEBM_CLUSTER_ID
+
+        hub = self._hub()
         q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=8)
         hub.stream_subs.add(q)
 
-        stale_enc = SimpleNamespace(stdout=_FakeStdout([b"OggS_H1OggS_H2OggS_A1OggS"]))
+        stale_enc = SimpleNamespace(
+            stdout=_FakeStdout([b"\x1a\x45\xdf\xa3hdr" + WEBM_CLUSTER_ID + b"c1" + WEBM_CLUSTER_ID])
+        )
         hub.encoder_proc = SimpleNamespace(stdout=None)  # type: ignore[assignment]
 
-        await hub._read_ogg_pages(stale_enc)  # type: ignore[arg-type]
+        await hub._read_webm_clusters(stale_enc)  # type: ignore[arg-type]
 
-        self.assertEqual(hub.ogg_header, b"")
+        self.assertEqual(hub.webm_header, b"")
         self.assertTrue(q.empty())
 
+    async def test_read_webm_clusters_handles_split_marker_and_garbage_cap(self) -> None:
+        from plexcast.streamer import WEBM_CLUSTER_ID
+
+        hub = self._hub()
+        q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=8)
+        hub.stream_subs.add(q)
+
+        # Split the 4-byte EBML Cluster ID right down the middle across two reads
+        init_seg = b"\x1a\x45\xdf\xa3_init"
+        fake_enc = SimpleNamespace(
+            stdout=_FakeStdout([init_seg + WEBM_CLUSTER_ID[:2], WEBM_CLUSTER_ID[2:] + b"payload" + WEBM_CLUSTER_ID])
+        )
+        hub.encoder_proc = fake_enc  # type: ignore[assignment]
+        await hub._read_webm_clusters(fake_enc)  # type: ignore[arg-type]
+        self.assertEqual(hub.webm_header, init_seg)
+        self.assertEqual(q.get_nowait(), WEBM_CLUSTER_ID + b"payload")
+
+        # Garbage >256KB with no Cluster ID aborts cleanly instead of growing memory unbounded
+        hub2 = self._hub()
+        bad_enc = SimpleNamespace(stdout=_FakeStdout([b"X" * 150_000, b"Y" * 150_000]))
+        hub2.encoder_proc = bad_enc  # type: ignore[assignment]
+        await hub2._read_webm_clusters(bad_enc)  # type: ignore[arg-type]
+        self.assertEqual(hub2.webm_header, b"")
+
+    async def test_bump_stream_resets_monotonic_clock_and_closes_subs(self) -> None:
+        hub = self._hub()
+        q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=4)
+        q.put_nowait(b"stale-cluster")
+        hub.stream_subs.add(q)
+        hub.data["stream_audio_ms"] = 99000
+        hub.data["track_offset_ms"] = 15000
+
+        hub.bump_stream()
+
+        self.assertEqual(len(hub.stream_subs), 0)
+        self.assertEqual(q.get_nowait(), b"")
+        self.assertEqual(hub.data["stream_audio_ms"], 0)
+        self.assertEqual(hub.data["track_start_stream_ms"], -15000)
+
+    async def test_heartbeat_includes_monotonic_stream_clock_fields(self) -> None:
+        hub = self._hub()
+        sent: list[str] = []
+
+        class _DummyWS:
+            async def send_text(self, payload: str) -> None:
+                sent.append(payload)
+
+        hub.ws_clients.add(_DummyWS())  # type: ignore[arg-type]
+        hub.data["current_track"] = {"track_id": "42", "title": "Song", "duration_ms": 200000}
+        hub.data["playing"] = True
+        hub.data["stream_gen"] = 3
+        hub.data["stream_audio_ms"] = 20001000
+        hub.data["track_start_stream_ms"] = 19950000
+
+        await hub.broadcast_heartbeat(51000)
+
+        self.assertEqual(len(sent), 1)
+        hb = __import__("json").loads(sent[0])
+        self.assertEqual(hb["type"], "heartbeat")
+        self.assertEqual(hb["stream_gen"], 3)
+        self.assertEqual(hb["stream_audio_ms"], 20001000)
+        self.assertEqual(hb["track_start_stream_ms"], 19950000)
+        self.assertEqual(hb["position_ms"], 51000)
+
+    def test_stream_sync_js_latency_eviction_and_monotonic_math(self) -> None:
+        if not shutil.which("node"):
+            self.skipTest("Node.js not available")
+        sync_js = STATIC_DIR / "js" / "stream_sync.js"
+        probe = r"""
+const fs = require('fs');
+const vm = require('vm');
+const assert = require('assert');
+const sandbox = { window: {}, Number, Math };
+vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), sandbox, { filename: 'stream_sync.js' });
+const S = sandbox.window.PlexCastStreamSync;
+assert.ok(S && typeof S.computeMseControl === 'function');
+
+// 1. Late joiner seeks to bufferedStart on first cluster
+let r = S.computeMseControl({ currentTime: 0, bufferedStart: 120, bufferedEnd: 122, playbackRate: 1.0, joined: false });
+assert.strictEqual(r.seekTo, 120);
+assert.strictEqual(r.joined, true);
+
+// 2. Soft catch-up when lag exceeds CATCHUP_START_S, with hysteresis
+r = S.computeMseControl({ currentTime: 100, bufferedStart: 95, bufferedEnd: 103.0, playbackRate: 1.0, joined: true });
+assert.strictEqual(r.seekTo, null);
+assert.strictEqual(r.playbackRate, S.CATCHUP_RATE);
+// Hysteresis: still catching up at 2.3s lag
+r = S.computeMseControl({ currentTime: 100.7, bufferedStart: 95, bufferedEnd: 103.0, playbackRate: S.CATCHUP_RATE, joined: true });
+assert.strictEqual(r.playbackRate, S.CATCHUP_RATE);
+// Returns to 1.0 once below CATCHUP_STOP_S
+r = S.computeMseControl({ currentTime: 101.0, bufferedStart: 95, bufferedEnd: 103.0, playbackRate: S.CATCHUP_RATE, joined: true });
+assert.strictEqual(r.playbackRate, 1.0);
+
+// 3. Hard ceiling snap when lag exceeds MAX_LATENCY_S
+r = S.computeMseControl({ currentTime: 100, bufferedStart: 95, bufferedEnd: 106.0, playbackRate: 1.03, joined: true });
+assert.strictEqual(r.seekTo, 104.0);
+assert.strictEqual(r.playbackRate, 1.0);
+
+// 4. Sliding-window eviction keeps memory bounded AND respects cooldown to avoid starving appendBuffer
+r = S.computeMseControl({ currentTime: 40, bufferedStart: 0, bufferedEnd: 42, playbackRate: 1.0, joined: true });
+assert.strictEqual(r.evictEnd, 28);
+r = S.computeMseControl({ currentTime: 40.5, bufferedStart: 23.5, bufferedEnd: 42.5, playbackRate: 1.0, joined: true, lastEvictAtS: 40 });
+assert.strictEqual(r.evictEnd, null);
+
+// 4b. Disjoint MSE buffered range gap jump prevents silent stall
+r = S.computeMseControl({
+  currentTime: 39.95, bufferedStart: 0, bufferedEnd: 42.0, playbackRate: 1.0, joined: true,
+  bufferedRanges: [[0, 40.0], [40.2, 42.0]],
+});
+assert.strictEqual(r.seekTo, 40.2);
+
+// 4c. Stranded playhead behind bufferedStart (e.g. post-eviction) snaps onto belt immediately
+r = S.computeMseControl({
+  currentTime: 40.0, playbackRate: 1.03, joined: true,
+  bufferedRanges: [[41.2, 43.0]],
+});
+assert.strictEqual(r.seekTo, 41.2);
+assert.strictEqual(r.playbackRate, 1.0);
+
+// 5. Monotonic track position after 100 songs (20000s) + pre-roll clamp to 0
+assert.strictEqual(
+  S.computeMonotonicTrackPosMs({
+    mseJoined: true, streamHasStarted: true,
+    audioCurrentTimeS: 20000, trackStartStreamMs: 19950000,
+    fallbackPosMs: 51000, durationMs: 210000,
+  }),
+  50000
+);
+// During pre-roll before track audio reaches speakers -> stays clamped at 0
+assert.strictEqual(
+  S.computeMonotonicTrackPosMs({
+    mseJoined: true, streamHasStarted: true,
+    audioCurrentTimeS: 19948.5, trackStartStreamMs: 19950000,
+    fallbackPosMs: 1800, durationMs: 210000,
+  }),
+  0
+);
+"""
+        res = subprocess.run(["node", "-e", probe, str(sync_js)], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, f"stream_sync.js test failed:\n{res.stderr}")
+
+    def test_live_stream_network_chaos_simulations(self) -> None:
+        """Pressure-test createLiveStream() under slow cellular, dead QUIC stalls, gaps, QuotaExceeded, and races."""
+        if not shutil.which("node"):
+            self.skipTest("Node.js not available")
+        sync_js = STATIC_DIR / "js" / "stream_sync.js"
+        chaos_probe = r"""
+const fs = require('fs');
+const vm = require('vm');
+const assert = require('assert');
+
+function makeHarness(fetchImpl, opts = {}) {
+  let fakeNow = 100000;
+  const timers = [];
+  let nextTid = 1;
+  const reports = [];
+  let reconnects = 0;
+  let revoked = 0;
+  const listeners = Object.create(null);
+
+  const audio = {
+    src: '', paused: true, ended: false, readyState: 0, currentTime: 0, playbackRate: 1.0, error: null,
+    buffered: { length: 0, start: () => 0, end: () => 0 },
+    pause() { this.paused = true; },
+    removeAttribute(k) { if (k === 'src') this.src = ''; },
+    play() { this.paused = false; return Promise.resolve(); },
+    addEventListener(ev, fn) { (listeners[ev] ||= []).push(fn); },
+    emit(ev) { (listeners[ev] || []).forEach(fn => fn()); },
+  };
+
+  let lastSB = null;
+  let lastMS = null;
+  class FakeSourceBuffer {
+    constructor() {
+      this.mode = 'segments';
+      this.updating = false;
+      this._ranges = [];
+      this._ev = Object.create(null);
+      this.appended = [];
+      this.removed = [];
+      this.buffered = {
+        get length() { return lastSB._ranges.length; },
+        start: (i) => lastSB._ranges[i][0],
+        end: (i) => lastSB._ranges[i][1],
+      };
+      lastSB = this;
+    }
+    addEventListener(ev, fn) { (this._ev[ev] ||= []).push(fn); }
+    emit(ev) { (this._ev[ev] || []).forEach(fn => fn()); }
+    appendBuffer(chunk) {
+      if (opts.onAppend) opts.onAppend(this, chunk);
+      this.appended.push(chunk);
+      if (opts.manualUpdateEnd) { this.updating = true; return; }
+      this.updating = true;
+      queueMicrotask(() => { this.updating = false; this.emit('updateend'); });
+    }
+    remove(s, e) {
+      this.removed.push([s, e]);
+      if (opts.onRemove) opts.onRemove(this, s, e);
+      this.updating = true;
+      queueMicrotask(() => { this.updating = false; this.emit('updateend'); });
+    }
+  }
+
+  class FakeMediaSource {
+    constructor() { this.readyState = 'closed'; this._ev = Object.create(null); lastMS = this; }
+    static isTypeSupported(m) { return m === 'audio/webm; codecs="opus"'; }
+    addEventListener(ev, fn) { (this._ev[ev] ||= []).push(fn); }
+    addSourceBuffer() { return new FakeSourceBuffer(); }
+    endOfStream() { this.readyState = 'ended'; }
+    open() { this.readyState = 'open'; (this._ev.sourceopen || []).forEach(fn => fn()); }
+  }
+
+  const sandbox = {
+    window: {}, Number, Math, Array, Promise, Error, JSON, AbortController,
+    Date: { now: () => fakeNow },
+    MediaSource: FakeMediaSource,
+    URL: { createObjectURL: () => 'blob:fake', revokeObjectURL: () => { revoked++; } },
+    fetch: fetchImpl,
+    setTimeout: (fn, ms) => { const id = nextTid++; timers.push({ id, at: fakeNow + ms, fn, cleared: false }); return id; },
+    clearTimeout: (id) => { const t = timers.find(x => x.id === id); if (t) t.cleared = true; },
+  };
+  vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), sandbox, { filename: 'stream_sync.js' });
+  const S = sandbox.window.PlexCastStreamSync;
+  const live = S.createLiveStream(audio, {
+    urlFor: (g) => `/car/stream/live.webm?g=${g}`,
+    onReport: (ev, msg) => reports.push({ ev, msg }),
+    onReconnect: () => { reconnects++; },
+  });
+  live.bindAudioEvents(() => true);
+
+  return {
+    S, live, audio, reports,
+    getSB: () => lastSB, getMS: () => lastMS,
+    getReconnects: () => reconnects, getRevoked: () => revoked,
+    advance(ms) {
+      fakeNow += ms;
+      for (const t of timers.filter(x => !x.cleared && x.at <= fakeNow)) { t.cleared = true; t.fn(); }
+    },
+  };
+}
+
+const flush = () => new Promise(r => setImmediate(r));
+
+(async () => {
+  // Scenario 1: Slow cellular startup (8s OK, 12.5s triggers mse_connect_timeout)
+  {
+    const h = makeHarness(() => new Promise(() => {})); // fetch hangs forever
+    h.live.start(1);
+    h.getMS().open();
+    h.advance(8000); h.live.tick(true);
+    assert.strictEqual(h.getReconnects(), 0, '8s slow cellular must not abort before CONNECT_TIMEOUT_MS');
+    h.advance(4500); h.live.tick(true);
+    assert.strictEqual(h.getReconnects(), 1, '12.5s hung connect must trigger reconnect');
+    assert.strictEqual(h.reports[0].ev, 'mse_connect_timeout');
+    h.live.stop();
+    assert.strictEqual(h.getRevoked(), 1, 'stop() must revoke blob URL');
+  }
+
+  // Scenario 2: Dead QUIC freeze mid-playback (4.5s stall watchdog) + silent gap jump in tick()
+  {
+    let pushChunk;
+    const h = makeHarness(async () => ({
+      ok: true,
+      headers: { get: () => '0' },
+      body: { getReader: () => ({ read: () => new Promise(res => { pushChunk = res; }) }) },
+    }), {
+      onAppend: (sb) => { sb._ranges = [[0, 40.0], [40.25, 42.0]]; },
+    });
+    h.live.start(1);
+    h.getMS().open();
+    await flush();
+    pushChunk({ done: false, value: new Uint8Array([1, 2, 3]) });
+    await flush(); await flush();
+    assert.strictEqual(h.live.diag().mseJoined, true);
+
+    // Move playhead to silent gap boundary [40.0 .. 40.25] with zero new chunks arriving
+    h.audio.currentTime = 39.95;
+    h.live.tick(true);
+    assert.strictEqual(h.audio.currentTime, 40.25, 'tick() must leap over disjoint gap immediately');
+    assert.strictEqual(h.getReconnects(), 0);
+
+    // Now freeze currentTime for 4.6s -> watchdog must fire
+    h.live.tick(true);
+    h.advance(4600);
+    h.live.tick(true);
+    assert.strictEqual(h.getReconnects(), 1, '4.5s mid-stream freeze must fire mse_stall_watchdog');
+    assert.strictEqual(h.reports[0].ev, 'mse_stall_watchdog');
+    h.live.stop();
+  }
+
+  // Scenario 3: Persistent QuotaExceededError hits retry cap and triggers clean MSE reconnect
+  {
+    let reads = 0;
+    const h = makeHarness(async () => ({
+      ok: true,
+      headers: { get: () => '0' },
+      body: { getReader: () => ({ read: async () => (reads++ === 0 ? { done: false, value: new Uint8Array([9]) } : new Promise(() => {})) }) },
+    }), {
+      onAppend: (sb) => {
+        sb._ranges = [[0, 30]];
+        const err = new Error('quota full'); err.name = 'QuotaExceededError'; throw err;
+      },
+    });
+    h.live.start(2);
+    h.getMS().open();
+    h.audio.currentTime = 20;
+    await flush(); await flush(); await flush(); await flush();
+    h.advance(500);
+    assert.strictEqual(h.getReconnects(), 1, 'Must schedule clean reconnect after MAX_QUOTA_RETRIES');
+    assert.ok(h.reports.some(r => r.ev === 'mse_append_err'));
+    h.live.stop();
+  }
+
+  // Scenario 4: Simultaneous mse_fetch_err + audio error debounces to ONE reconnect
+  {
+    const h = makeHarness(async () => { throw new Error('network error'); });
+    h.live.start(3);
+    h.getMS().open();
+    await flush();
+    h.audio.emit('error');
+    h.advance(2000);
+    assert.strictEqual(h.getReconnects(), 1, 'Double error must debounce to a single reconnect');
+    h.live.stop();
+  }
+
+  // Scenario 5: TCP backpressure pauses reader at high-water mark (16) and abort unblocks cleanly
+  {
+    let readCount = 0;
+    const h = makeHarness(async () => ({
+      ok: true,
+      headers: { get: () => '0' },
+      body: { getReader: () => ({ read: async () => ({ done: false, value: new Uint8Array([++readCount]) }) }) },
+    }), { manualUpdateEnd: true });
+    h.live.start(4);
+    h.getMS().open();
+    for (let i = 0; i < 30; i++) await flush();
+    assert.strictEqual(h.live.diag().pending, 16, 'Backpressure must cap pending at 16 without dropping chunks');
+    h.live.stop();
+    assert.strictEqual(h.live.isMseActive(), false);
+  }
+
+  console.log('CHAOS_SIMULATIONS_OK');
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        res = subprocess.run(["node", "-e", chaos_probe, str(sync_js)], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, f"MSE chaos simulations failed:\n{res.stderr}")
+
     async def test_enqueue_defaults_to_append_and_autoplays_only_when_idle(self) -> None:
-        hub = HubState(cfg=Settings(), provider=_StubProvider())
+        hub = self._hub()
         t1 = {"track_id": "1", "title": "First", "duration_ms": 100000}
         t2 = {"track_id": "2", "title": "Second", "duration_ms": 100000}
         t3 = {"track_id": "3", "title": "Third", "duration_ms": 100000}
@@ -365,7 +737,7 @@ class HubStateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(hub.data["stream_gen"], gen_after_start)
 
     async def test_play_now_forces_next_and_preserves_existing_queue(self) -> None:
-        hub = HubState(cfg=Settings(), provider=_StubProvider())
+        hub = self._hub()
         t1 = {"track_id": "1", "title": "Current", "duration_ms": 100000}
         t2 = {"track_id": "2", "title": "Queued", "duration_ms": 100000}
         t9 = {"track_id": "9", "title": "Interrupt", "duration_ms": 100000}
@@ -380,7 +752,7 @@ class HubStateTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(hub.data["stream_gen"], gen_before)
 
     async def test_queue_remove_proposal_occ_and_identity_guards(self) -> None:
-        hub = HubState(cfg=Settings(), provider=_StubProvider())
+        hub = self._hub()
         tracks = [{"track_id": str(i), "title": f"T{i}", "duration_ms": 60000} for i in range(1, 5)]
         await hub.set_queue(tracks, bump=False)  # current=1, queue=[2,3,4]
         rev = hub.data["queue_rev"]
@@ -404,7 +776,7 @@ class HubStateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([t["track_id"] for t in hub.data["queue"]], ["2", "4"])
 
     async def test_queue_clear_proposal_occ_and_preserves_current_track(self) -> None:
-        hub = HubState(cfg=Settings(), provider=_StubProvider())
+        hub = self._hub()
         tracks = [{"track_id": str(i), "title": f"T{i}", "duration_ms": 60000} for i in range(1, 4)]
         await hub.set_queue(tracks, bump=False)  # current=1, queue=[2,3]
         stale_rev = hub.data["queue_rev"]

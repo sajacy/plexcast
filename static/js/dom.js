@@ -3,6 +3,12 @@
 const $ = (id) => document.getElementById(id);
 const $$ = (sel, root = document) => root.querySelectorAll(sel);
 const icon = (name, cls = '') => `<svg${cls ? ` class="${cls}"` : ''} viewBox="0 0 24 24"><use href="#ic-${name}"/></svg>`;
+const FALLBACK_ART = '/car/favicon-512x512.png';
+const artImg = (src, props = {}) => el('img', {
+  ...props,
+  src: src || FALLBACK_ART,
+  onerror: (e) => { e.target.onerror = null; e.target.src = FALLBACK_ART; },
+});
 
 function el(tag, props, ...children) {
   const node = document.createElement(tag);
@@ -38,4 +44,28 @@ function mount(parent, ...children) {
   };
   children.forEach(add);
   return parent;
+}
+
+function createTheme({key = 'plexcast_theme', onApply, listenMessage = false} = {}) {
+  const mql = window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : null;
+  const apply = (announce = false) => {
+    const pref = localStorage.getItem(key) || 'auto';
+    const effective = pref === 'auto' ? (mql && mql.matches ? 'light' : 'dark') : pref;
+    document.documentElement.dataset.theme = effective;
+    onApply?.({pref, effective, announce});
+  };
+  const cycle = () => {
+    const cur = localStorage.getItem(key) || 'auto';
+    localStorage.setItem(key, cur === 'auto' ? 'light' : (cur === 'light' ? 'dark' : 'auto'));
+    apply(true);
+  };
+  if (mql && mql.addEventListener) mql.addEventListener('change', () => apply(false));
+  window.addEventListener('storage', (e) => { if (e.key === key) apply(false); });
+  if (listenMessage) {
+    window.addEventListener('message', (e) => {
+      if (e.origin === location.origin && e.data?.type === 'plexcast_theme') apply(false);
+    });
+  }
+  apply(false);
+  return {apply, cycle};
 }

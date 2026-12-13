@@ -195,11 +195,23 @@ class PlexClient:
             return [self.track_item(m, tok) for m in metas[:100]]
 
         if kind == "genre":
-            mc = await self.get_json(
-                f"/library/sections/{sec}/all",
-                {"type": 10, "genre": track_id, "sort": "random", "X-Plex-Container-Start": 0, "X-Plex-Container-Size": 40},
-            )
-            return [self.track_item(m, tok) for m in mc.get("Metadata", [])[:40]]
+            # Plex lists artist/album genres under /genre, so query track-level first
+            # then fall back/top up from album.genre and artist.genre to avoid empty radios.
+            seen: dict[str, dict[str, Any]] = {}
+            for param in ("genre", "album.genre", "artist.genre"):
+                if len(seen) >= 40:
+                    break
+                mc = await self.get_json(
+                    f"/library/sections/{sec}/all",
+                    {"type": 10, param: track_id, "sort": "random", "X-Plex-Container-Start": 0, "X-Plex-Container-Size": 40},
+                )
+                for m in mc.get("Metadata", []):
+                    item = self.track_item(m, tok)
+                    if item["track_id"] and item["track_id"] not in seen:
+                        seen[item["track_id"]] = item
+                    if len(seen) >= 40:
+                        break
+            return list(seen.values())
 
         url_map = {
             "track": f"/library/metadata/{track_id}",

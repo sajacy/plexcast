@@ -145,8 +145,6 @@ class AuthManager:
         line = (text or "").strip().splitlines()[0] if text else ""
         if "pair=" in line:
             line = (parse_qs(urlparse(line).query).get("pair") or [""])[0]
-        elif line.startswith("CARDJ:"):
-            line = line[6:]
         parts = line.split(":", 1)
         if len(parts) != 2 or not all(parts):
             raise HTTPException(status_code=400, detail="Malformed pairing payload")
