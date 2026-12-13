@@ -248,6 +248,7 @@ function switchTab(tab) {
   $$('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
   contentEl.scrollTop = 0;
   if (tab === 'home') loadHome();
+  else if (tab === 'shoutouts') loadShoutoutView();
   else loadBrowse(tab);
 }
 
@@ -324,7 +325,12 @@ async function sendShoutout() {
   if (!input) return;
   const text = (input.value || '').trim();
   if (!text) return;
-  const sender = ((fromInput && fromInput.value) || 'Remote').trim() || 'Remote';
+  let sender = (fromInput && fromInput.value) || 'Remote';
+  if (!sender) {
+    sender = localStorage.getItem('plexcast_shoutout_from') || 'Remote';
+  }
+  sender = sender.trim() || 'Remote';
+  localStorage.setItem('plexcast_shoutout_from', sender);
   try {
     const r = await fetch('/car/api/shoutout' + tokQ, {
       method: 'POST',
@@ -388,6 +394,32 @@ async function loadHome() {
   const d = await (await fetch('/car/api/home' + tokQ)).json();
   const shelves = (d.shelves || []).map(sh => makeShelf(sh.title, sh.items)).filter(Boolean);
   mount(contentEl, shelves.length ? shelves : el('div', {cls: 'empty', text: 'No shelves found.'}));
+}
+
+function loadShoutoutView() {
+  const savedFrom = localStorage.getItem('plexcast_shoutout_from') || '';
+  mount(contentEl, el('div', {cls: 'shelf-title', text: 'Shoutout to Player Screens'},
+    el('input', {
+      id: 'shoutoutFrom',
+      type: 'text',
+      maxlength: '32',
+      placeholder: 'From (e.g. Car 1)',
+      style: 'width:100%;height:42px;margin-bottom:10px;background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:0 12px;color:var(--txt);font-family:var(--font);font-size:14px;outline:none;',
+      value: savedFrom,
+    }),
+    el('input', {
+      id: 'shoutoutInput',
+      type: 'text',
+      maxlength: '180',
+      placeholder: 'Message (e.g. Coffee stop at exit 42?)',
+      style: 'width:100%;height:42px;margin-bottom:10px;background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:0 12px;color:var(--txt);font-family:var(--font);font-size:14px;outline:none;',
+    }),
+    el('button', {
+      cls: 'btn-primary',
+      onclick: 'sendShoutout()',
+      text: 'Send Shoutout',
+    }),
+  ));
 }
 
 async function loadBrowse(tab, append = false) {
