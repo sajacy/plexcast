@@ -42,6 +42,11 @@ Self-hosted **Plex music player for in-car & kiosk browsers (Tesla MCU2+, Nest H
 git clone https://github.com/sajacy/plexcast.git
 cd plexcast
 cp config.example.env .env   # fill in values below
+# With built-in Caddy HTTPS reverse proxy (recommended):
+docker compose --profile caddy up -d
+# Add `--profile duckdns` to keep a free DuckDNS domain updated automatically:
+docker compose --profile caddy --profile duckdns up -d
+# Or if you already run your own reverse proxy:
 docker compose up -d
 ```
 
@@ -68,23 +73,12 @@ sudo systemctl enable --now plexcast
 
 See [config.example.env](config.example.env) for optional settings (`LAN_PREFIXES`, `STREAM_BITRATE`, `HISTORY_FILE`, `INSIGHTS_PROVIDER`, and LLM keys).
 
-### WAN, Reverse Proxy & VPN
+### Important: Router, HTTPS & VPN Setup
 
-- **HTTPS with RSA 2048 cert + HTTP/2 + unbuffered stream** — older Tesla Chromium rejects Let's Encrypt's 4-cert ECDSA chain (`key_type rsa2048` fixes *"Connection is not secure"*), `protocols h1 h2` avoids 5-minute HTTP/3 stream drops, and `flush_interval -1` keeps live audio streaming smooth:
-  ```caddyfile
-  {
-      servers { protocols h1 h2 }
-  }
+PlexCast is designed so your car streams over public HTTPS (locked until approved), while your phone controls pairing and security privately over your home LAN or VPN:
 
-  music.example.com {
-      tls { key_type rsa2048 }
-      handle /car/stream/* {
-          reverse_proxy 127.0.0.1:8090 { flush_interval -1 }
-      }
-      handle /car/* { reverse_proxy 127.0.0.1:8090 }
-  }
-  ```
-- **LAN / WireGuard VPN** — keep phone pairing & Passkey registration restricted to `LAN_PREFIXES` while `/car/player` stays reachable from the car over cellular (locked behind QR).
+- **1. Dynamic DNS + Router Port Forwarding (Required for cellular):** Create a free hostname on [DuckDNS](https://www.duckdns.org/) (see [DuckDNS install guides](https://www.duckdns.org/install.jsp), or enable the built-in updater via `docker compose --profile caddy --profile duckdns up -d`), then forward TCP ports `80` and `443` on your router ([port-forwarding guides](https://portforward.com/)) to [Caddy](https://caddyserver.com/docs/quick-starts/reverse-proxy) for an automatic **RSA 2048** HTTPS certificate.
+- **2. Personal VPN (Required for away-from-home pairing & remote):** Keep admin/pairing trusted to `LAN_PREFIXES` and connect your phone over a personal VPN such as [WireGuard](https://www.wireguard.com/quickstart/), [wg-easy (Docker)](https://github.com/wg-easy/wg-easy), or [Tailscale](https://tailscale.com/kb/1017/install).
 
 ---
 

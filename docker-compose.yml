@@ -9,8 +9,54 @@ services:
       - .env
     environment:
       PASSKEYS_FILE: /data/passkeys.json
+      HISTORY_FILE: /data/history.json
+      TRUSTED_PROXIES: "127.0.0.1,::1,172.28.0.2"
     volumes:
       - plexcast-data:/data
+    networks:
+      - plexcast-net
+
+  # Optional built-in HTTPS reverse proxy:
+  #   docker compose --profile caddy up -d
+  caddy:
+    image: caddy:2-alpine
+    container_name: plexcast-caddy
+    profiles: ["caddy"]
+    restart: unless-stopped
+    depends_on:
+      - plexcast
+    ports:
+      - "80:80"
+      - "443:443"
+    env_file:
+      - .env
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      plexcast-net:
+        ipv4_address: 172.28.0.2
+
+  # Optional automatic DuckDNS IP updater:
+  #   docker compose --profile caddy --profile duckdns up -d
+  duckdns:
+    image: lscr.io/linuxserver/duckdns:latest
+    container_name: plexcast-duckdns
+    profiles: ["duckdns"]
+    restart: unless-stopped
+    environment:
+      SUBDOMAINS: ${DUCKDNS_SUBDOMAINS:-}
+      TOKEN: ${DUCKDNS_TOKEN:-}
+      LOG_FILE: "false"
 
 volumes:
   plexcast-data:
+  caddy-data:
+  caddy-config:
+
+networks:
+  plexcast-net:
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24

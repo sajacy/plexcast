@@ -570,9 +570,16 @@ cd plexcast
 cp config.example.env .env
 # Edit .env: set PLEX_URL, PLEX_TOKEN, PLEX_MUSIC_SECTION, RP_ID, RP_ORIGIN
 
+# Start PlexCast + built-in Caddy HTTPS reverse proxy (recommended):
+docker compose --profile caddy up -d
+
+# Also auto-update a free DuckDNS domain (set DUCKDNS_SUBDOMAINS & DUCKDNS_TOKEN in .env):
+docker compose --profile caddy --profile duckdns up -d
+
+# Or start PlexCast alone if you already run a reverse proxy:
 docker compose up -d</code></pre>
       <p style="color:var(--sub);font-size:14px;margin-top:10px;">
-        The included <code>Dockerfile</code> bundles Python 3.12 + <code>ffmpeg</code> and persists your security keys and listening history in a Docker volume.
+        The included <code>Dockerfile</code> + <code>Caddyfile</code> bundle Python 3.12, <code>ffmpeg</code>, and optional automatic HTTPS via <a href="https://caddyserver.com/docs/quick-starts/reverse-proxy" target="_blank" rel="noopener">Caddy</a>, persisting your security keys and listening history in a Docker volume.
       </p>
     </div>
 
@@ -649,34 +656,38 @@ GEMINI_MODEL=gemini-3.5-flash-lite
 OLLAMA_URL=http://127.0.0.1:11434
 OLLAMA_MODEL=qwen2.5:3b</code></pre>
 
-    <h3 style="margin-top:32px;margin-bottom:12px;">Security, VPN &amp; HTTPS Setup</h3>
+    <h3 style="margin-top:32px;margin-bottom:12px;">Important: Router, HTTPS &amp; VPN Setup</h3>
+    <div class="callout" style="margin-top:0;margin-bottom:18px;">
+      <strong>Required for away-from-home listening:</strong> Your car reaches PlexCast over public HTTPS (locked until approved), while your phone approves unlocks and controls playback privately over your home LAN or <strong>VPN</strong>. Both steps below take ~5 minutes and are essential for secure mobile access.
+    </div>
     <div class="grid-2">
       <div class="card">
-        <span class="tag">HTTPS + Reverse Proxy</span>
-        <h3>1. Expose HTTPS for In-Car Browsers</h3>
+        <span class="tag">Step 1 · Router &amp; HTTPS</span>
+        <h3>Forward Ports 80 &amp; 443 to Caddy</h3>
         <p>
-          Point a domain (e.g. DuckDNS or your own DNS) at your home server and forward port <code>443</code> to a reverse proxy.
-          Using an <strong>RSA 2048</strong> certificate ensures compatibility with older car browsers, while <code>protocols h1 h2</code> and <code>flush_interval -1</code> keep live WebM streaming smooth:
+          Claim a free hostname on <a href="https://www.duckdns.org/" target="_blank" rel="noopener">DuckDNS</a> (<a href="https://www.duckdns.org/install.jsp" target="_blank" rel="noopener">setup guides</a>, or run our built-in <code>--profile duckdns</code> container to keep your home IP synced), then forward TCP ports <code>80</code> &amp; <code>443</code> on your router (<a href="https://portforward.com/" target="_blank" rel="noopener">port-forwarding guides</a>) to <a href="https://caddyserver.com/docs/quick-starts/reverse-proxy" target="_blank" rel="noopener">Caddy</a>.
+          The repo includes a ready-to-use <code>Caddyfile</code> (enabled via <code>docker compose --profile caddy up -d</code>) with <strong>RSA 2048</strong> certificates for older car browsers and unbuffered live WebM streaming:
         </p>
         <pre style="margin-top:12px;"><code>{
     servers { protocols h1 h2 }
 }
 
-music.example.com {
+{$RP_ID} {
     tls { key_type rsa2048 }
     handle /car/stream/* {
-        reverse_proxy 127.0.0.1:8090 { flush_interval -1 }
+        reverse_proxy plexcast:8090 { flush_interval -1 }
     }
-    handle /car/* { reverse_proxy 127.0.0.1:8090 }
+    handle /car/* { reverse_proxy plexcast:8090 }
 }</code></pre>
       </div>
       <div class="card">
-        <span class="tag green">Security</span>
-        <h3>2. Keep Admin &amp; Pairing Behind Your VPN</h3>
+        <span class="tag green">Step 2 · Security &amp; VPN</span>
+        <h3>Keep Admin &amp; Pairing Behind Your VPN</h3>
         <p>
-          Your car connects over cellular to <code>/car/player</code>, which starts <strong>locked until approved</strong>. Meanwhile, your phone stays on home Wi-Fi or a personal <strong>VPN</strong> (such as <a href="https://www.wireguard.com/" target="_blank" rel="noopener">WireGuard</a> or Tailscale):
+          Your car connects over cellular to <code>/car/player</code>, which starts <strong>locked until approved</strong>. Meanwhile, your phone stays on home Wi-Fi or a personal <strong>VPN</strong>:
         </p>
         <ul>
+          <li><strong>Easy VPN options:</strong> <a href="https://www.wireguard.com/quickstart/" target="_blank" rel="noopener">WireGuard</a>, <a href="https://github.com/wg-easy/wg-easy" target="_blank" rel="noopener">wg-easy (Docker UI)</a>, or <a href="https://tailscale.com/kb/1017/install" target="_blank" rel="noopener">Tailscale</a>.</li>
           <li><code>LAN_PREFIXES</code> defines which local/VPN networks are trusted to approve unlocks and manage security keys.</li>
           <li>Anyone who stumbles onto your public URL only ever sees a locked screen &mdash; they can't browse or touch your library.</li>
           <li>Your <code>PLEX_TOKEN</code> never leaves the server; audio and artwork are proxied privately.</li>
