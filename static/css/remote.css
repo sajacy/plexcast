@@ -27,7 +27,8 @@
   :root[data-theme="light"] .act-btn.primary,
   :root[data-theme="light"] .btn-primary,
   :root[data-theme="light"] .toast { color: #ffffff; }
-  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; scrollbar-width: none; -ms-overflow-style: none; }
+  *::-webkit-scrollbar { display: none; }
   body {
     font-family: var(--font);
     background: var(--bg);
@@ -144,10 +145,8 @@
     gap: 12px;
     overflow-x: auto;
     padding: 0 16px;
-    scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
   }
-  .carousel::-webkit-scrollbar { display: none; }
 
   .card {
     flex: 0 0 132px;

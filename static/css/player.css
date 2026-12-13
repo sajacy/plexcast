@@ -43,7 +43,8 @@
   :root[data-theme="light"] button.primary { color: #ffffff; }
   :root[data-theme="light"] .toast { color: #ffffff; }
   :root[data-theme="light"] .viz-drawer { background: var(--bg); }
-  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; scrollbar-width: none; -ms-overflow-style: none; }
+  *::-webkit-scrollbar { display: none; }
   html, body {
     height: 100%;
     width: 100%;
@@ -233,15 +234,12 @@
     min-height: 0;
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
-    scrollbar-width: none;
-    -ms-overflow-style: none;
     font-size: 13px;
     line-height: 1.5;
     color: var(--sub);
     margin-top: 2px;
     padding-right: 4px;
   }
-  .now-flavor::-webkit-scrollbar { display: none; }
 
   /* Insightful Nuggets Bubble Feed */
   .now-right {
@@ -253,11 +251,8 @@
     padding: 16px 18px;
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
-    scrollbar-width: none;
-    -ms-overflow-style: none;
     gap: 12px;
   }
-  .now-right::-webkit-scrollbar { display: none; }
   .vh1-hdr {
     font-size: 12px;
     font-weight: 800;
@@ -388,10 +383,8 @@
     display: flex;
     gap: 8px;
     overflow-x: auto;
-    scrollbar-width: none;
     align-items: center;
   }
-  .viz-pills::-webkit-scrollbar { display: none; }
   .viz-pill {
     padding: 7px 14px;
     min-width: auto;
