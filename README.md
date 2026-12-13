@@ -8,7 +8,7 @@ Self-hosted **Plex music player for in-car & kiosk browsers (Tesla MCU2+, Nest H
 
 ## How It Works
 
-- **Live Audio Belt** — A single server-side `ffmpeg` pipeline encodes a perpetual WebM/Opus broadcast (`/car/stream/live.webm`) with monotonic timestamps. Clients play it through Media Source Extensions (MSE), keeping playback synchronized, latency bounded, and tracks auto-advancing even when the browser is minimized.
+- **Live Audio Stream** — A single server-side `ffmpeg` pipeline encodes a continuous WebM/Opus broadcast (`/car/stream/live.webm`) with monotonic timestamps. Clients play it through Media Source Extensions (MSE), keeping playback synchronized, latency bounded, and tracks auto-advancing even when the browser is minimized.
 - **Backend-Mastered Deck** — Queue, playback state, and 100-track listening history live on the server (history persisted to disk) and fan out over WebSockets. Remote edits apply safely against queue revisions; when the queue runs dry, Auto-Radio seeds 25 new tracks from recent listening.
 - **Zero-Build Clients** — Plain HTML, CSS, and modular ES scripts with automatic content-hash cache busting and a concatenated visualizer bundle. Missing artwork falls back cleanly to the PlexCast logo.
 
@@ -21,7 +21,7 @@ Self-hosted **Plex music player for in-car & kiosk browsers (Tesla MCU2+, Nest H
 - **Playing Now + Insightful Nuggets** — Artwork, audio source pill, album notes, and timed trivia bubbles via pluggable LLM providers (`gemini`, `openrouter`, `claude`, `ollama`, or fallback chains)
 - **Queue-First Playback & Auto-Radio** — Taps append to the queue (auto-starting when idle), with per-song Play Now, immediate History playback, and remote queue removal/clear
 - **11-Mode Canvas 2D Visualizer Drawer** — Efficient rendering built for low-power embedded browsers, with automatic opt-in server-side FFT fallback for TVs/kiosks (`WINAMP`, `SCOPE`, `VU`, `MIRROR`, `RADIAL`, `WARP`, `XY`, `TERRAIN`, `RADAR`, `RIPPLES`, `OUTRUN`)
-- **Mobile & Embedded Remote (`/car/remote`)** — Plex shelves, grouped search, `Queue All` / `Queue All Shuffled`, queue/history views, and on-device QR scanner
+- **Mobile & Embedded Remote (`/car/remote`)** — Plex shelves, grouped search, `Queue All` / `Queue All Shuffled`, queue/history views, live Shoutouts to player screens, and on-device QR scanner
 - **QR + WebAuthn Passkey Auth** — Rotating QR codes, Face ID / Touch ID approval over LAN/VPN, `HttpOnly` session cookies, zero Plex token exposure
 
 | Playing Now + Nuggets | 11-Mode Visualizer Drawer |
@@ -116,7 +116,7 @@ plexcast/
   auth.py                   # LAN/VPN checks, QR pairing & WebAuthn Passkeys
   assets.py                 # Static cache-busting, HTML rendering & visualizer bundle
   fft.py                    # Opt-in server-side FFT & stereo waveform analyzer
-  streamer.py               # ClientHub (WS room), AudioBelt (WebM/Opus ffmpeg) & HubState (deck)
+  streamer.py               # WebSocket hub, WebM/Opus stream pipeline & playback state
   routes/
     __init__.py             # FastAPI app factory & static page wiring
     auth.py                 # Session, QR pairing & passkey endpoints

@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>PlexCast — Self-Hosted Plex Music for In-Car Browsers</title>
-<meta name="description" content="A lightweight, self-hosted Plex music player for Tesla & in-car browsers with a mobile remote, Face ID QR pairing, continuous WebM/Opus streaming, and 11 lightweight visualizers.">
+<title>PlexCast — Self-Hosted Plex Music for In-Car &amp; Smart Screens</title>
+<meta name="description" content="A lightweight, self-hosted Plex music player for in-car browsers and smart home screens with a mobile remote, passwordless security, continuous WebM streaming, and 11 lightweight visualizers.">
 <link rel="icon" type="image/x-icon" href="favicon.ico">
 <link rel="icon" type="image/png" href="favicon.png">
 <style>
@@ -453,11 +453,11 @@
       <span>PLEXCAST</span>
     </a>
     <div class="nav-links">
+      <a href="#experience">Experience</a>
       <a href="#getting-started">Getting Started</a>
-      <a href="#architecture">Architecture</a>
-      <a href="#radio">Radio</a>
-      <a href="#environments">Hardware &amp; Testers</a>
-      <a href="#prerequisites">Prerequisites</a>
+      <a href="#architecture">How It Works</a>
+      <a href="#radio">Listen Together</a>
+      <a href="#environments">Hardware</a>
       <a class="btn-pill" href="https://github.com/sajacy/plexcast" target="_blank" rel="noopener">GitHub Repo &rarr;</a>
     </div>
   </div>
@@ -465,39 +465,92 @@
 
 <header class="hero">
   <div class="wrap">
-    <div class="eyebrow"><span class="dot"></span> Self-Hosted In-Car Music · Open Source</div>
-    <h1>Your own <span class="grad">Plex radio station</span> built for a Tesla browser.</h1>
+    <div class="eyebrow"><span class="dot"></span> Self-Hosted Music · Built for the Drive</div>
+    <h1>Your own <span class="grad">Plex radio station</span> for your car &amp; smart screens.</h1>
     <p class="lead">
-      I just wanted a better way to play my home Plex music library in my Tesla. Along the way, it turned into a continuous WebM/Opus radio broadcast, a Spotify-style phone remote, with passkey QR pairing, VH1-style trivia bubbles, and fun WinAmp style visualizers.
+      Turn your home Plex music library into a live WebM broadcast designed for in-car browsers (like Tesla), smart home screens, and TVs &mdash; complete with steering-wheel controls, a phone remote, passwordless security, song trivia bubbles, and 11 reactive visualizers.
     </p>
     <div class="cta-row">
       <a class="btn-pill primary" href="#getting-started">Get Started in 5 Min</a>
       <a class="btn-pill" href="https://github.com/sajacy/plexcast" target="_blank" rel="noopener">View Source on GitHub</a>
-      <a class="btn-pill" href="#environments">Help Test Your Car &rarr;</a>
+      <a class="btn-pill" href="#environments">Help Test Your Screen &rarr;</a>
     </div>
 
     <div class="showcase">
       <div class="shot-tabs" role="tablist">
         <button class="shot-tab active" data-shot="playing-now">Playing Now + Nuggets</button>
-        <button class="shot-tab" data-shot="visualizer">11-Mode Visualizer Drawer</button>
+        <button class="shot-tab" data-shot="visualizer">11 Visualizers</button>
         <button class="shot-tab" data-shot="queue">Car-Friendly Queue</button>
         <button class="shot-tab" data-shot="remote">Mobile Remote</button>
-        <button class="shot-tab" data-shot="pairing">QR + Face ID Pairing</button>
+        <button class="shot-tab" data-shot="pairing">Passwordless Security</button>
       </div>
       <div class="shot-frame">
-        <img id="shot-playing-now" class="active" src="screenshots/playing-now.png" alt="PlexCast Playing Now tab with cover art, audio source pill, and Insightful Nuggets bubbles">
+        <img id="shot-playing-now" class="active" src="screenshots/playing-now.png" alt="PlexCast Playing Now tab with cover art, album details, and Insightful Nuggets bubbles">
         <img id="shot-visualizer" src="screenshots/visualizer.png" alt="PlexCast slide-up visualizer drawer in Outrun synthwave mode">
         <img id="shot-queue" src="screenshots/queue.png" alt="PlexCast Queue tab with tappable upcoming tracks">
         <img id="shot-remote" class="mobile" src="screenshots/remote.png" alt="PlexCast Mobile Remote with shelves, search bar, and mini player">
-        <img id="shot-pairing" class="mobile" src="screenshots/pairing.png" alt="PlexCast Pair to Tesla screen with QR scanner and Face ID Passkey">
+        <img id="shot-pairing" class="mobile" src="screenshots/pairing.png" alt="PlexCast passwordless QR and biometric pairing screen">
       </div>
       <div class="shot-caption">
-        <span id="shotCaptionText"><strong>Playing Now:</strong> Centered artwork, source bitrate badge, album bio, and VH1-style Insightful Nuggets (pluggable LLM providers: Gemini, OpenRouter, Claude, or Ollama).</span>
+        <span id="shotCaptionText"><strong>Playing Now:</strong> Full-bleed artwork, album stories, and pop-up song trivia that unfolds as the track plays.</span>
         <span>Captured live · Dark Mode</span>
       </div>
     </div>
   </div>
 </header>
+
+<section id="experience">
+  <div class="wrap">
+    <h2>Designed for the Drive &mdash; and Beyond</h2>
+    <p class="section-sub">
+      Every detail is tuned for real-world listening on dashboards, phones, and smart home screens &mdash; without fighting tiny controls or silent browser tabs.
+    </p>
+    <div class="grid-3">
+      <div class="card">
+        <span class="tag">Hands on the Wheel</span>
+        <h3>Physical Wheel Controls</h3>
+        <p>
+          Skip tracks, pause, and see live artwork &amp; song titles right in your car's native media bar &mdash; using the steering-wheel buttons you already reach for.
+        </p>
+      </div>
+      <div class="card">
+        <span class="tag green">Available While Driving</span>
+        <h3>Never Stops for Navigation</h3>
+        <p>
+          Minimize the browser to check maps or backup cameras and the music keeps flowing, advancing cleanly from track to track without stalling in the background.
+        </p>
+      </div>
+      <div class="card">
+        <span class="tag">Comfort First</span>
+        <h3>Automatic Day &amp; Night Mode</h3>
+        <p>
+          Follows your screen's ambient light theme automatically so night drives stay glare-free and bright afternoons stay legible &mdash; or tap once to switch manually.
+        </p>
+      </div>
+      <div class="card">
+        <span class="tag green">Zero Dead Air</span>
+        <h3>Queue-First &amp; Auto-Radio</h3>
+        <p>
+          Passengers browse and queue songs from their phone without interrupting what's playing. When the queue finishes, Auto-Radio seamlessly keeps the vibe going.
+        </p>
+      </div>
+      <div class="card">
+        <span class="tag">Interactive Fun</span>
+        <h3>Live Shoutouts &amp; Song Trivia</h3>
+        <p>
+          Send live shoutout messages from any remote straight onto the Playing Now screen, alongside pop-up trivia bubbles and album notes while you listen.
+        </p>
+      </div>
+      <div class="card">
+        <span class="tag green">Any Screen</span>
+        <h3>11 Visualizers Everywhere</h3>
+        <p>
+          Slide up 11 retro and synthwave visualizers &mdash; built for efficient rendering on car displays and backed by automatic server-side audio analysis for smart TVs.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
 
 <section id="getting-started">
   <div class="wrap">
@@ -519,7 +572,7 @@ cp config.example.env .env
 
 docker compose up -d</code></pre>
       <p style="color:var(--sub);font-size:14px;margin-top:10px;">
-        The included <code>Dockerfile</code> bundles Python 3.12 + <code>ffmpeg</code> (with <code>libopus</code>) and persists your WebAuthn passkeys in a Docker volume (<code>/data/passkeys.json</code>).
+        The included <code>Dockerfile</code> bundles Python 3.12 + <code>ffmpeg</code> and persists your security keys and listening history in a Docker volume.
       </p>
     </div>
 
@@ -565,19 +618,19 @@ sudo systemctl enable --now plexcast</code></pre>
           </tr>
           <tr>
             <td><code>RP_ID</code></td>
-            <td>WebAuthn <strong>Relying Party ID</strong> for Passkeys (Face ID / Touch ID).</td>
+            <td>Security domain ID for biometric Passkeys (e.g. Face ID / Touch ID).</td>
             <td>Set to your bare public hostname &mdash; <strong>no</strong> <code>https://</code>, no port, no path (e.g. <code>music.example.com</code>).</td>
           </tr>
           <tr>
             <td><code>RP_ORIGIN</code></td>
-            <td>Full HTTPS origin used to verify Passkeys and generate QR unlock links.</td>
+            <td>Full HTTPS origin used to verify sign-ins and generate QR unlock links.</td>
             <td>Same domain with <code>https://</code> and no trailing slash (e.g. <code>https://music.example.com</code>).</td>
           </tr>
         </tbody>
       </table>
     </div>
     <p style="color:var(--sub);font-size:13.5px;margin-top:-18px;margin-bottom:14px;">
-      Optional knobs in <code>config.example.env</code>: <code>LAN_PREFIXES</code> (trusted LAN/VPN IP prefixes for pairing), <code>STREAM_BITRATE</code> (default <code>112k</code> Opus), and <code>INSIGHTS_PROVIDER</code> (<code>auto</code>, <code>gemini</code>, <code>openrouter</code>, <code>claude</code>, <code>ollama</code>, <code>none</code>, or a comma-separated fallback chain).
+      Optional knobs in <code>config.example.env</code>: <code>LAN_PREFIXES</code> (trusted LAN/VPN IP prefixes for pairing), <code>STREAM_BITRATE</code> (default <code>112k</code>), and <code>INSIGHTS_PROVIDER</code> (<code>auto</code>, <code>gemini</code>, <code>openrouter</code>, <code>claude</code>, <code>ollama</code>, <code>none</code>, or a fallback chain).
     </p>
     <pre style="margin-bottom:28px;"><code># Example .env
 PLEX_URL=http://192.168.1.100:32400
@@ -587,7 +640,7 @@ PLEX_MUSIC_SECTION=4
 RP_ID=music.example.com
 RP_ORIGIN=https://music.example.com
 
-# Optional: trusted home LAN + WireGuard subnet, Opus bitrate, insights chain
+# Optional: trusted LAN + VPN subnet, stream bitrate, trivia provider chain
 LAN_PREFIXES=127.,192.168.1.,10.8.0.
 STREAM_BITRATE=112k
 INSIGHTS_PROVIDER=gemini,ollama
@@ -596,14 +649,14 @@ GEMINI_MODEL=gemini-3.5-flash-lite
 OLLAMA_URL=http://127.0.0.1:11434
 OLLAMA_MODEL=qwen2.5:3b</code></pre>
 
-    <h3 style="margin-top:32px;margin-bottom:12px;">VPN, Router WAN &amp; DNS Setup</h3>
+    <h3 style="margin-top:32px;margin-bottom:12px;">Security, VPN &amp; HTTPS Setup</h3>
     <div class="grid-2">
       <div class="card">
-        <span class="tag">WAN + Reverse Proxy</span>
-        <h3>1. Expose HTTPS with an RSA 2048 Cert</h3>
+        <span class="tag">HTTPS + Reverse Proxy</span>
+        <h3>1. Expose HTTPS for In-Car Browsers</h3>
         <p>
-          Point a domain (e.g. DuckDNS or your own DNS) at your home WAN IP and port-forward <code>443</code> to a reverse proxy.
-          Older embedded Chromium browsers (including Tesla's) reject Let's Encrypt's 4-cert ECDSA chain—forcing <strong>RSA 2048</strong> solves <em>"Connection is not secure"</em>, while <code>protocols h1 h2</code> avoids 5-minute HTTP/3 (QUIC) stream drops and <code>flush_interval -1</code> keeps live audio unbuffered:
+          Point a domain (e.g. DuckDNS or your own DNS) at your home server and forward port <code>443</code> to a reverse proxy.
+          Using an <strong>RSA 2048</strong> certificate ensures compatibility with older car browsers, while <code>protocols h1 h2</code> and <code>flush_interval -1</code> keep live WebM streaming smooth:
         </p>
         <pre style="margin-top:12px;"><code>{
     servers { protocols h1 h2 }
@@ -618,15 +671,15 @@ music.example.com {
 }</code></pre>
       </div>
       <div class="card">
-        <span class="tag green">LAN / WireGuard VPN</span>
+        <span class="tag green">Security</span>
         <h3>2. Keep Admin &amp; Pairing Behind Your VPN</h3>
         <p>
-          Your car connects over cellular to <code>/car/player</code>, which starts <strong>locked behind a QR screen</strong>. Meanwhile, your phone stays on home Wi-Fi or a <strong>WireGuard VPN</strong>:
+          Your car connects over cellular to <code>/car/player</code>, which starts <strong>locked until approved</strong>. Meanwhile, your phone stays on home Wi-Fi or a personal <strong>VPN</strong> (such as <a href="https://www.wireguard.com/" target="_blank" rel="noopener">WireGuard</a> or Tailscale):
         </p>
         <ul>
-          <li><code>LAN_PREFIXES=127.,192.168.,10.</code> defines which IPs are trusted to register Passkeys and approve QR unlocks.</li>
-          <li>Random visitors who stumble onto your public URL only ever see a locked QR code—they can't register a Passkey or touch your Plex library.</li>
-          <li>Your <code>PLEX_TOKEN</code> never leaves the server; audio and artwork are proxied cleanly.</li>
+          <li><code>LAN_PREFIXES</code> defines which local/VPN networks are trusted to approve unlocks and manage security keys.</li>
+          <li>Anyone who stumbles onto your public URL only ever sees a locked screen &mdash; they can't browse or touch your library.</li>
+          <li>Your <code>PLEX_TOKEN</code> never leaves the server; audio and artwork are proxied privately.</li>
         </ul>
       </div>
     </div>
@@ -635,9 +688,9 @@ music.example.com {
 
 <section id="architecture">
   <div class="wrap">
-    <h2>System Architecture</h2>
+    <h2>How It Works</h2>
     <p class="section-sub">
-      Why a continuous WebM/Opus MSE stream instead of normal HTML5 track-by-track MP3s? Because when you minimize the Tesla browser to check navigation, Chromium suspends JS timers—so track 1 finishes and silence ensues. With a single server-side <code>ffmpeg</code> Opus radio stream, audio keeps playing, stays in sync, and advances tracks even in the background.
+      Why a continuous WebM live stream instead of playing individual tracks one by one? When you minimize an in-car browser to check navigation, browsers pause background scripts &mdash; leaving silence after one song. A single live WebM broadcast keeps playing, stays in sync, and advances tracks seamlessly while you drive.
     </p>
 
     <div class="arch-box">
@@ -653,32 +706,32 @@ music.example.com {
 
         <!-- Trust boundary -->
         <rect x="330" y="14" width="576" height="262" rx="16" fill="rgba(30,215,96,0.04)" stroke="rgba(30,215,96,0.35)" stroke-dasharray="6 5"/>
-        <text x="348" y="36" fill="#1ed760" font-size="11" font-weight="700" font-family="Inter, sans-serif" letter-spacing="1">HOME LAN / WIREGUARD VPN TRUST BOUNDARY</text>
+        <text x="348" y="36" fill="#1ed760" font-size="11" font-weight="700" font-family="Inter, sans-serif" letter-spacing="1">HOME LAN / VPN TRUST BOUNDARY</text>
 
         <!-- Car Player -->
         <rect x="16" y="32" width="248" height="106" rx="12" fill="#131a26" stroke="#00d4ff" stroke-width="1.5"/>
-        <text x="32" y="58" fill="#00d4ff" font-size="12" font-weight="800" font-family="Inter, sans-serif">CAR PLAYER (/car/player)</text>
-        <text x="32" y="80" fill="#f2f5f9" font-size="12" font-family="Inter, sans-serif">Tesla Browser (Cellular / HTTPS)</text>
-        <text x="32" y="99" fill="#94a3b8" font-size="11.5" font-family="Inter, sans-serif">• Single &lt;audio&gt; WebM/Opus MSE stream</text>
-        <text x="32" y="117" fill="#94a3b8" font-size="11.5" font-family="Inter, sans-serif">• MediaSession + 11 Canvas visualizers</text>
+        <text x="32" y="58" fill="#00d4ff" font-size="12" font-weight="800" font-family="Inter, sans-serif">PLAYER (/car/player)</text>
+        <text x="32" y="80" fill="#f2f5f9" font-size="12" font-family="Inter, sans-serif">Car Browser / Smart Screen / TV</text>
+        <text x="32" y="99" fill="#94a3b8" font-size="11.5" font-family="Inter, sans-serif">• Continuous WebM live stream</text>
+        <text x="32" y="117" fill="#94a3b8" font-size="11.5" font-family="Inter, sans-serif">• Wheel controls + 11 visualizers</text>
 
         <!-- Mobile Remote -->
         <rect x="16" y="162" width="248" height="104" rx="12" fill="#131a26" stroke="#1ed760" stroke-width="1.5"/>
         <text x="32" y="188" fill="#1ed760" font-size="12" font-weight="800" font-family="Inter, sans-serif">PHONE REMOTE (/car/remote)</text>
-        <text x="32" y="210" fill="#f2f5f9" font-size="12" font-family="Inter, sans-serif">iPhone Safari / PWA (Over WireGuard)</text>
-        <text x="32" y="229" fill="#94a3b8" font-size="11.5" font-family="Inter, sans-serif">• Scans car QR &rarr; Face ID Passkey</text>
-        <text x="32" y="247" fill="#94a3b8" font-size="11.5" font-family="Inter, sans-serif">• Shelves, grouped search, queue</text>
+        <text x="32" y="210" fill="#f2f5f9" font-size="12" font-family="Inter, sans-serif">Mobile Browser / PWA (Over VPN)</text>
+        <text x="32" y="229" fill="#94a3b8" font-size="11.5" font-family="Inter, sans-serif">• Passwordless unlock (QR + biometrics)</text>
+        <text x="32" y="247" fill="#94a3b8" font-size="11.5" font-family="Inter, sans-serif">• Shelves, search, queue &amp; shoutouts</text>
 
         <!-- PlexCast Hub -->
         <rect x="352" y="56" width="250" height="202" rx="12" fill="#131a26" stroke="rgba(255,255,255,0.22)" stroke-width="1.5"/>
-        <text x="368" y="82" fill="#f2f5f9" font-size="13" font-weight="800" font-family="Inter, sans-serif">PLEXCAST SERVER (FastAPI)</text>
-        <text x="368" y="102" fill="#00d4ff" font-size="11.5" font-family="Inter, sans-serif">Caddy RSA-2048 &rarr; :8090</text>
-        <text x="368" y="128" fill="#94a3b8" font-size="11.5" font-family="Inter, sans-serif">• WebAuthn Passkey + QR Auth</text>
-        <text x="368" y="148" fill="#94a3b8" font-size="11.5" font-family="Inter, sans-serif">• WebSocket /car/ws state sync</text>
-        <text x="368" y="168" fill="#94a3b8" font-size="11.5" font-family="Inter, sans-serif">• ffmpeg WebM/Opus live pipeline</text>
-        <text x="368" y="188" fill="#94a3b8" font-size="11.5" font-family="Inter, sans-serif">• Auto-Radio (last 10 tracks)</text>
-        <text x="368" y="208" fill="#94a3b8" font-size="11.5" font-family="Inter, sans-serif">• Artwork proxy (no token leak)</text>
-        <text x="368" y="232" fill="#1ed760" font-size="11.5" font-family="Inter, sans-serif">HttpOnly car_session cookie</text>
+        <text x="368" y="82" fill="#f2f5f9" font-size="13" font-weight="800" font-family="Inter, sans-serif">PLEXCAST SERVER</text>
+        <text x="368" y="102" fill="#00d4ff" font-size="11.5" font-family="Inter, sans-serif">HTTPS Reverse Proxy &rarr; :8090</text>
+        <text x="368" y="128" fill="#94a3b8" font-size="11.5" font-family="Inter, sans-serif">• Passwordless Security + Sessions</text>
+        <text x="368" y="148" fill="#94a3b8" font-size="11.5" font-family="Inter, sans-serif">• Live WebSocket state &amp; shoutouts</text>
+        <text x="368" y="168" fill="#94a3b8" font-size="11.5" font-family="Inter, sans-serif">• Continuous WebM audio stream</text>
+        <text x="368" y="188" fill="#94a3b8" font-size="11.5" font-family="Inter, sans-serif">• Auto-Radio + saved history</text>
+        <text x="368" y="208" fill="#94a3b8" font-size="11.5" font-family="Inter, sans-serif">• Private artwork &amp; audio proxy</text>
+        <text x="368" y="232" fill="#1ed760" font-size="11.5" font-family="Inter, sans-serif">Encrypted session cookies</text>
 
         <!-- Plex Server -->
         <rect x="668" y="56" width="218" height="92" rx="12" fill="#131a26" stroke="rgba(255,255,255,0.18)"/>
@@ -688,16 +741,16 @@ music.example.com {
 
         <!-- Insights Providers -->
         <rect x="668" y="168" width="218" height="90" rx="12" fill="#131a26" stroke="rgba(255,255,255,0.14)" stroke-dasharray="4 3"/>
-        <text x="684" y="194" fill="#f2f5f9" font-size="11.5" font-weight="800" font-family="Inter, sans-serif">INSIGHTS PLUGINS (Optional)</text>
+        <text x="684" y="194" fill="#f2f5f9" font-size="11.5" font-weight="800" font-family="Inter, sans-serif">SONG INSIGHTS (Optional)</text>
         <text x="684" y="216" fill="#94a3b8" font-size="11.5" font-family="Inter, sans-serif">• Gemini / OpenRouter / Claude / Ollama</text>
-        <text x="684" y="236" fill="#94a3b8" font-size="11.5" font-family="Inter, sans-serif">• Fallback chains + 5% pun chance</text>
+        <text x="684" y="236" fill="#94a3b8" font-size="11.5" font-family="Inter, sans-serif">• Timed trivia bubbles &amp; fallbacks</text>
 
         <!-- Arrows -->
         <line x1="264" y1="84" x2="348" y2="108" stroke="#00d4ff" stroke-width="2" marker-end="url(#arr)" marker-start="url(#arr)"/>
-        <text x="272" y="76" fill="#00d4ff" font-size="10.5" font-family="Inter, sans-serif">Opus + WS</text>
+        <text x="272" y="76" fill="#00d4ff" font-size="10.5" font-family="Inter, sans-serif">WebM + WS</text>
 
         <line x1="264" y1="214" x2="348" y2="190" stroke="#1ed760" stroke-width="2" marker-end="url(#arr-g)" marker-start="url(#arr-g)"/>
-        <text x="268" y="232" fill="#1ed760" font-size="10.5" font-family="Inter, sans-serif">Passkey + API</text>
+        <text x="274" y="232" fill="#1ed760" font-size="10.5" font-family="Inter, sans-serif">VPN + API</text>
 
         <line x1="602" y1="104" x2="664" y2="104" stroke="#00d4ff" stroke-width="2" marker-end="url(#arr)" marker-start="url(#arr)"/>
         <line x1="602" y1="212" x2="664" y2="212" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arr)"/>
@@ -706,21 +759,21 @@ music.example.com {
 
     <div class="grid-3">
       <div class="card">
-        <h3>Player &amp; Visualizers</h3>
+        <h3>Built for Touch &amp; Glances</h3>
         <p>
-          Designed for big car-friendly taps: <strong>Playing Now</strong>, <strong>Queue</strong>, and <strong>100-track History</strong> tabs, an embedded <strong>Remote</strong> toggle, automatic Day/Night theme, and a slide-up visualizer drawer built for efficient rendering on low-power displays.
+          Large, car-friendly tap targets for <strong>Playing Now</strong>, <strong>Queue</strong>, and <strong>History</strong>, an embedded <strong>Remote</strong> toggle, automatic Day/Night theme, and a slide-up visualizer drawer built for efficient rendering.
         </p>
       </div>
       <div class="card">
-        <h3>QR + Passkey Unlock</h3>
+        <h3>Passwordless Security</h3>
         <p>
-          No typing passwords on a dashboard keyboard. Scan the car's rotating QR code with your iPhone (over VPN/LAN), confirm with Face ID, and the car browser unlocks automatically via WebSocket + a 24-hour <code>HttpOnly</code> cookie.
+          Never type a password on a dashboard keyboard. Scan a rotating QR code from your phone over your VPN, confirm with biometrics (like Face ID on iPhone), and your car screen unlocks automatically.
         </p>
       </div>
       <div class="card">
-        <h3>Auto-Radio &amp; Nuggets</h3>
+        <h3>Auto-Radio &amp; Trivia</h3>
         <p>
-          When your queue runs dry, PlexCast builds a fresh 25-track radio seeded from the genres and similar artists of your last 10 songs. Meanwhile, optional local Ollama drops VH1 Pop-Up Video–style trivia bubbles while the track plays.
+          When your queue runs dry, PlexCast builds a fresh 25-track station seeded from your recent listening. Optional AI providers drop pop-up song trivia and stories while tracks play.
         </p>
       </div>
     </div>
@@ -731,22 +784,22 @@ music.example.com {
   <div class="wrap">
     <h2>Beyond One Car: Synced Caravans &amp; Private Radio</h2>
     <p class="section-sub">
-      Because PlexCast broadcasts a single server-side PCM &rarr; WebM/Opus radio stream to every unlocked client, it already works across multiple vehicles and home screens &mdash; and opens the door to a true personal radio station.
+      Because PlexCast broadcasts a single live WebM stream to every unlocked screen, it already works across multiple vehicles and smart home screens &mdash; and opens the door to a true personal radio station.
     </p>
 
     <div class="grid-2">
       <article class="concept-card">
-        <img src="screenshots/concept-caravan.jpg" alt="Homelab server streaming synchronized audio waves to two electric SUVs on a highway caravan and a home smart display">
+        <img src="screenshots/concept-caravan.jpg" alt="Homelab server streaming synchronized audio waves to two electric SUVs on a highway caravan and a smart home screen">
         <div class="concept-body">
           <span class="tag green">Listen Together</span>
           <h3>Multi-Car Caravans &amp; Home Sync</h3>
           <p>
-            Unlock two cars with your Face ID QR scan (or cast PlexCast to a kitchen <strong>Nest Hub Max</strong>) and every screen tunes into the exact same live broadcast, queue, and Insightful Nuggets.
+            Unlock two cars with a quick scan (or cast PlexCast to a <strong>smart home screen</strong> like a Nest Hub Max or living-room TV) and every screen tunes into the exact same live broadcast, queue, and shoutouts.
           </p>
           <ul>
-            <li><strong>Road-trip sync:</strong> Skip, pause, or queue a track from either car or phone and everyone hears the same station.</li>
+            <li><strong>Road-trip sync:</strong> Skip, pause, or queue a track from any car or phone and everyone hears the same station.</li>
             <li><strong>Live stream:</strong> If one car drops cellular, it reconnects straight back into the live broadcast without interrupting anyone else.</li>
-            <li><strong>"Guy in the chair" mode:</strong> Someone at home on a Nest Hub Max or browser can tune in alongside your drive &mdash; or act as your live DJ from the couch.</li>
+            <li><strong>"Guy in the chair" mode:</strong> Someone at home on a smart home screen or browser can tune in alongside your drive &mdash; or act as your live DJ from the couch.</li>
           </ul>
         </div>
       </article>
@@ -757,12 +810,12 @@ music.example.com {
           <span class="tag">Ideas Welcome</span>
           <h3>Your Own Private Radio Station</h3>
           <p>
-            Since the Opus encoder only cares about PCM audio, ephemeral interstitial clips can slip cleanly between Plex songs without ever touching your listening history:
+            Because the live broadcast mixes audio continuously on your server, short interstitial clips can slip cleanly between songs without ever cluttering your listening history:
           </p>
           <ul>
-            <li><strong>AI DJ filler, weather &amp; news:</strong> Pair local Ollama + neural TTS (Kokoro / Piper) + Home Assistant for 10-second song segues, forecasts, and family calendar reminders.</li>
+            <li><strong>AI DJ filler, weather &amp; news:</strong> Pair local AI + voice synthesis + Home Assistant for 10-second song segues, weather readouts, and family reminders.</li>
             <li><strong>Phone "call-in" voice drops:</strong> Let passengers or family on the remote record a quick voice note or upload custom audio bumpers to air right after the current song.</li>
-            <li><strong>Zero stream interruption:</strong> Plays gaplessly inside the same live WebM/Opus broadcast across every car and home display.</li>
+            <li><strong>Zero stream interruption:</strong> Plays gaplessly inside the same live WebM broadcast across every car and smart home screen.</li>
           </ul>
         </div>
       </article>
@@ -772,52 +825,52 @@ music.example.com {
 
 <section id="environments">
   <div class="wrap">
-    <h2>Tested Environments &amp; Call for Testers</h2>
+    <h2>Tested Screens &amp; Call for Testers</h2>
     <p class="section-sub">
-      I only own one car and one homelab box, so I'd genuinely love help testing PlexCast on other vehicles, smart displays, and servers. If you try it out, open an issue or PR to add your setup to the compatibility table!
+      PlexCast is built for real commutes and open to every screen. Tried it on another vehicle, smart display, or TV? Open an issue or PR to add your setup to the compatibility table!
     </p>
 
     <div class="table-wrap">
       <table>
         <thead>
           <tr>
-            <th>Model / Platform</th>
+            <th>Screen / Platform</th>
             <th>Server Hardware</th>
-            <th>Audio &amp; Controls</th>
+            <th>Experience &amp; Controls</th>
             <th>Status &amp; Notes</th>
           </tr>
         </thead>
         <tbody>
           <tr>
-            <td><strong>2021 Tesla Model Y</strong><br>MCU2 (Intel Atom)</td>
-            <td><strong>Dell OptiPlex 7090</strong><br>Intel i7-11700T (Proxmox LXC)</td>
-            <td>Live WebM/Opus (<code>112k</code>), <strong>steering-wheel prev/next/pause</strong>, native Tesla media player metadata</td>
-            <td><span class="status-ok">Daily Driven</span><br>30 FPS visualizers run smoothly; YouTube redirect fullscreen works in Park.</td>
-          </tr>
-          <tr>
-            <td><strong>Google Nest Hub Max</strong><br>Home Assistant Lovelace Cast</td>
+            <td><strong>Tesla Model Y</strong><br>MCU2 (In-Car Browser)</td>
             <td><strong>Dell OptiPlex 7090</strong><br>Intel i7-11700T</td>
-            <td>Touch UI + live Opus audio synced with car/remote</td>
-            <td><span class="status-ok">Tested</span><br>Auto-unlocks on LAN; can be triggered by voice via Home Assistant.</td>
+            <td>Live WebM stream, <strong>steering-wheel prev/next/pause</strong>, native dashboard display, auto Day/Night</td>
+            <td><span class="status-ok">Daily Driven</span><br>Plays smoothly while driving &amp; navigating; fullscreen works in Park.</td>
           </tr>
           <tr>
-            <td><strong>Tesla MCU3 (AMD Ryzen)</strong><br>Model 3 / Y / S / X / Cybertruck</td>
-            <td><em>Your server here</em></td>
-            <td>Expected to work (and probably fly!)</td>
-            <td><span class="status-wanted">Testers Wanted</span><br>Curious how the 11 visualizers and native fullscreen behave on Ryzen.</td>
+            <td><strong>Smart Home Screen</strong><br>e.g. Google Nest Hub Max</td>
+            <td><strong>Dell OptiPlex 7090</strong><br>Intel i7-11700T</td>
+            <td>Touch UI + live WebM audio synced with car &amp; remote</td>
+            <td><span class="status-ok">Tested</span><br>Auto-unlocks on LAN; triggerable via Home Assistant switch or voice.</td>
           </tr>
           <tr>
-            <td><strong>Rivian / Android Automotive / CarPlay Web</strong></td>
+            <td><strong>Smart TV</strong><br>e.g. LG webOS TV</td>
+            <td><strong>Dell OptiPlex 7090</strong><br>Intel i7-11700T</td>
+            <td>Live WebM audio + all 11 visualizers via automatic server-side audio analysis</td>
+            <td><span class="status-ok">Tested</span><br>Launchable directly from Home Assistant into the built-in browser.</td>
+          </tr>
+          <tr>
+            <td><strong>Tesla MCU3 / Rivian / Android Automotive</strong></td>
             <td><em>Pi 4/5, N100, Unraid, Docker...</em></td>
-            <td>WebM/Opus + MediaSession</td>
-            <td><span class="status-wanted">Testers Wanted</span><br>Especially curious about Opus support and background audio behavior.</td>
+            <td>Live WebM + steering-wheel controls</td>
+            <td><span class="status-wanted">Testers Wanted</span><br>Curious how native fullscreen and background audio behave on your vehicle.</td>
           </tr>
         </tbody>
       </table>
     </div>
 
     <div class="callout">
-      <strong>Want to add your rig to this table?</strong> Drop a quick report on <a href="https://github.com/sajacy/plexcast/issues" target="_blank" rel="noopener">GitHub Issues</a> (or send a PR editing <code>docs/index.html</code>) with your car/browser, server CPU, and whether steering-wheel controls and background audio work!
+      <strong>Want to add your setup to this table?</strong> Drop a quick report on <a href="https://github.com/sajacy/plexcast/issues" target="_blank" rel="noopener">GitHub Issues</a> (or send a PR editing <code>docs/index.html</code>) with your vehicle or screen, server, and how steering-wheel controls and background audio behave!
     </div>
   </div>
 </section>
@@ -826,7 +879,7 @@ music.example.com {
   <div class="wrap">
     <h2>Prerequisites &amp; Other Music Backends</h2>
     <p class="section-sub">
-      PlexCast started as a weekend itch-scratcher for my own Plex server, so it's intentionally small and hackable.
+      Intentionally small, self-contained, and hackable &mdash; with a clean provider boundary ready for other music servers.
     </p>
 
     <div class="grid-2">
@@ -834,21 +887,21 @@ music.example.com {
         <span class="tag">What You Need Today</span>
         <h3>Prerequisites</h3>
         <ul>
-          <li><strong>Plex Media Server</strong> with a Music library (local or LAN).</li>
-          <li><strong><code>ffmpeg</code> with <code>libopus</code></strong> (already baked into the Docker image).</li>
-          <li><strong>HTTPS domain + RSA 2048 cert</strong> (for Tesla TLS compatibility &amp; WebAuthn Passkeys).</li>
-          <li><strong>LAN or VPN (e.g. WireGuard)</strong> on your phone for secure Passkey pairing.</li>
-          <li><em>Optional:</em> An insights plugin (<strong>Gemini</strong>, <strong>OpenRouter</strong>, <strong>Claude</strong>, or local <strong>Ollama</strong> <code>qwen2.5:3b</code>) for Insightful Nuggets trivia bubbles.</li>
+          <li><strong>Plex Media Server</strong> with a Music library on your local network.</li>
+          <li><strong><code>ffmpeg</code></strong> (already baked into the Docker image).</li>
+          <li><strong>HTTPS domain</strong> (RSA 2048 cert for older in-car browser compatibility).</li>
+          <li><strong>Home LAN or VPN</strong> on your phone for passwordless security &amp; remote control.</li>
+          <li><em>Optional:</em> An AI insights provider (<strong>Gemini</strong>, <strong>OpenRouter</strong>, <strong>Claude</strong>, or local <strong>Ollama</strong>) for pop-up song trivia.</li>
         </ul>
       </div>
       <div class="card">
         <span class="tag green">Help Wanted / PRs Welcome</span>
         <h3>Beyond Plex? (Jellyfin, Navidrome, Subsonic...)</h3>
         <p>
-          Right now the backend talks to Plex via <code>plexcast/providers/plex.py</code> behind a small <code>MusicProvider</code> protocol in <code>plexcast/providers/base.py</code>. Nothing in the player, remote, Opus streamer, or Passkey auth actually cares that Plex is behind it!
+          All library calls live behind a small <code>MusicProvider</code> interface in <code>plexcast/providers/base.py</code>. Nothing in the player, remote, live WebM streamer, or security layer actually cares that Plex is behind it!
         </p>
         <p style="margin-top:10px;">
-          Would you use PlexCast with <strong>Jellyfin</strong>, <strong>Navidrome / OpenSubsonic</strong>, <strong>Emby</strong>, or plain local folders? Let me know in <a href="https://github.com/sajacy/plexcast/issues" target="_blank" rel="noopener">GitHub Issues</a>—or feel free to open a PR to abstract the library provider!
+          Would you use PlexCast with <strong>Jellyfin</strong>, <strong>Navidrome / OpenSubsonic</strong>, <strong>Emby</strong>, or plain local folders? Let us know in <a href="https://github.com/sajacy/plexcast/issues" target="_blank" rel="noopener">GitHub Issues</a> &mdash; or open a PR!
         </p>
       </div>
     </div>
@@ -858,7 +911,7 @@ music.example.com {
 <footer>
   <div class="wrap foot-inner">
     <div>
-      <strong>PlexCast</strong> · MIT Licensed · Built for fun, tested on commutes.
+      <strong>PlexCast</strong> · MIT Licensed · Built for real commutes and shared listening.
     </div>
     <div style="display:flex;gap:18px;flex-wrap:wrap;">
       <a href="https://github.com/sajacy/plexcast" target="_blank" rel="noopener">GitHub</a>
@@ -870,11 +923,11 @@ music.example.com {
 
 <script>
   const CAPTIONS = {
-    'playing-now': '<strong>Playing Now:</strong> Centered artwork, source bitrate badge, album bio, and VH1-style Insightful Nuggets (pluggable LLM providers: Gemini, OpenRouter, Claude, or Ollama).',
-    'visualizer': '<strong>Visualizer Drawer:</strong> 11 low-CPU Canvas 2D modes (Winamp with 4 tap-to-swap styles, Outrun, Terrain, Warp, Radar, Ripples, and more).',
-    'queue': '<strong>Queue &amp; History:</strong> Big car-friendly tappable rows—tap any upcoming track to jump right to it, or browse 100 tracks of server-persisted history.',
-    'remote': '<strong>Mobile Remote:</strong> Spotify/Plexamp-style shelves, grouped search (Artists, Albums, Playlists, Songs), and live queue control.',
-    'pairing': '<strong>QR + Face ID Pairing:</strong> Send the player link to your car, scan the rotating QR right in the remote, and unlock with your WebAuthn Passkey.'
+    'playing-now': '<strong>Playing Now:</strong> Full-bleed artwork, album stories, and pop-up song trivia that unfolds as the track plays.',
+    'visualizer': '<strong>Visualizer Drawer:</strong> 11 lightweight visualizers (Winamp, Outrun, Scope, Terrain, Warp, Radar, Ripples, and more) that work even on smart TVs.',
+    'queue': '<strong>Queue &amp; History:</strong> Big car-friendly rows &mdash; tap any upcoming track to jump right to it, or revisit 100 tracks of saved listening history.',
+    'remote': '<strong>Mobile Remote:</strong> Browse shelves, search artists/albums/songs, manage the live queue, and send shoutouts to connected screens.',
+    'pairing': '<strong>Passwordless Security:</strong> Send the player link to your car, scan the rotating QR code over your VPN, and unlock with biometrics.'
   };
 
   document.querySelectorAll('.shot-tab[data-shot]').forEach(btn => {
