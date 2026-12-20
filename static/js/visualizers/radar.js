@@ -34,21 +34,27 @@
     const sin = Math.sin(radarAngle);
     const segs = 16;
     const segLen = maxR / segs;
+    const palette = ['#00d4ff', '#1ed760', '#facc15', '#ef4444'];
 
     ctx.lineWidth = 4;
-    for (let s = 0; s < segs; s++) {
-      const val = bars[s * 3];
-      if (val < 22) continue;
-      const r0 = s * segLen;
-      const r1 = (s + 1) * segLen - 1;
-      if (val > 190) ctx.strokeStyle = '#ef4444';
-      else if (val > 125) ctx.strokeStyle = '#facc15';
-      else if (val > 65) ctx.strokeStyle = '#1ed760';
-      else ctx.strokeStyle = '#00d4ff';
+    for (let bucket = 0; bucket < 4; bucket++) {
+      let any = false;
       ctx.beginPath();
-      ctx.moveTo(cx + cos * r0, cy + sin * r0);
-      ctx.lineTo(cx + cos * r1, cy + sin * r1);
-      ctx.stroke();
+      for (let s = 0; s < segs; s++) {
+        const val = bars[s * 3];
+        if (val < 22) continue;
+        const b = val > 190 ? 3 : (val > 125 ? 2 : (val > 65 ? 1 : 0));
+        if (b !== bucket) continue;
+        const r0 = s * segLen;
+        const r1 = (s + 1) * segLen - 1;
+        ctx.moveTo(cx + cos * r0, cy + sin * r0);
+        ctx.lineTo(cx + cos * r1, cy + sin * r1);
+        any = true;
+      }
+      if (any) {
+        ctx.strokeStyle = palette[bucket];
+        ctx.stroke();
+      }
     }
 
     ctx.strokeStyle = 'rgba(226, 248, 255, 0.75)';

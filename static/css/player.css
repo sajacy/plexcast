@@ -421,6 +421,9 @@
     color: var(--acc);
     border-color: var(--acc);
   }
+  .viz-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+  .viz-sync-btn { min-width: 58px; font-variant-numeric: tabular-nums; color: var(--sub); border: 1px solid var(--border); }
+  .viz-sync-btn.adjusted { color: var(--acc); border-color: rgba(0,212,255,0.5); background: rgba(0,212,255,0.12); }
   .viz-body {
     flex: 1;
     padding: 14px 20px 16px;

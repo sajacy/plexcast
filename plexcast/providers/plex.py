@@ -15,6 +15,8 @@ from fastapi import HTTPException
 from plexcast.config import BROWSER_SAFE_CONTAINERS, Settings, logger
 from plexcast.insights import generate_vh1_bubbles
 
+ART_MAX_PX = 400
+
 
 class PlexClient:
     """Thin async Plex Music API wrapper implementing MusicProvider."""
@@ -285,9 +287,15 @@ class PlexClient:
         if self.http is None:
             raise HTTPException(status_code=503, detail="Provider not started")
         resp = await self.http.get(
-            f"{self.cfg.plex_url}{safe_path}",
+            f"{self.cfg.plex_url}/photo/:/transcode",
             headers={"X-Plex-Token": self.cfg.plex_token},
-            params={"width": 400, "height": 400, "minSize": 1},
+            params={
+                "url": safe_path,
+                "width": ART_MAX_PX,
+                "height": ART_MAX_PX,
+                "minSize": 1,
+                "upscale": 0,
+            },
         )
         if resp.status_code != 200:
             raise HTTPException(status_code=resp.status_code, detail="Artwork fetch failed")
@@ -408,7 +416,7 @@ class PlexClient:
                 if r.status_code == 200:
                     res = r.json().get("results") or []
                     if res and res[0].get("artworkUrl100"):
-                        art_url = res[0]["artworkUrl100"].replace("100x100bb", "600x600bb")
+                        art_url = res[0]["artworkUrl100"].replace("100x100bb", f"{ART_MAX_PX}x{ART_MAX_PX}bb")
             except Exception as exc:
                 logger.debug("iTunes artwork fallback failed for %s - %s: %s", artist, title, exc)
 

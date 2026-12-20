@@ -1,6 +1,14 @@
 /* Concentric beat-triggered water ripples (kick + snare + steady-pulse fallback). */
 (() => {
   const MAX_RIPPLES = 14;
+  const ALPHA_STEPS = 32;
+  const cyanColors = new Array(ALPHA_STEPS);
+  const greenColors = new Array(ALPHA_STEPS);
+  for (let i = 0; i < ALPHA_STEPS; i++) {
+    const a = (i / (ALPHA_STEPS - 1)).toFixed(2);
+    cyanColors[i] = `rgba(0, 212, 255, ${a})`;
+    greenColors[i] = `rgba(30, 215, 96, ${a})`;
+  }
   const ripX = new Float32Array(MAX_RIPPLES);
   const ripY = new Float32Array(MAX_RIPPLES);
   const ripR = new Float32Array(MAX_RIPPLES);
@@ -45,8 +53,9 @@
       if (ripLife[i] <= 0.01) continue;
       ripLife[i] -= 0.022;
       ripR[i] += (ripMax[i] - ripR[i]) * 0.085 + 2.2;
-      const a = Math.max(0, ripLife[i]);
-      ctx.strokeStyle = ripHue[i] ? `rgba(30, 215, 96, ${a.toFixed(2)})` : `rgba(0, 212, 255, ${a.toFixed(2)})`;
+      const a = ripLife[i] > 0 ? (ripLife[i] < 1 ? ripLife[i] : 1) : 0;
+      const ai = (a * (ALPHA_STEPS - 1)) | 0;
+      ctx.strokeStyle = ripHue[i] ? greenColors[ai] : cyanColors[ai];
       ctx.lineWidth = 1 + a * 3.5;
       ctx.beginPath();
       ctx.arc(ripX[i], ripY[i], ripR[i], 0, Math.PI * 2);

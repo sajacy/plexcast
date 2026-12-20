@@ -13,13 +13,45 @@
     const alpha = (0.30 + ((r + 1) / TERRAIN_ROWS) * 0.68).toFixed(2);
     terrainColors.push(`rgba(${cr}, ${cg}, ${cb}, ${alpha})`);
   }
+  const taperLUT = new Float32Array(TERRAIN_COLS);
+  for (let c = 0; c < TERRAIN_COLS; c++) {
+    const u = (c / (TERRAIN_COLS - 1)) * 2 - 1;
+    taperLUT[c] = Math.max(0.08, 1 - u * u * 0.70);
+  }
+  const rowLeftX = new Float32Array(TERRAIN_ROWS);
+  const rowWidth = new Float32Array(TERRAIN_ROWS);
+  const rowStepX = new Float32Array(TERRAIN_ROWS);
+  const rowYBase = new Float32Array(TERRAIN_ROWS);
+  const rowAmp = new Float32Array(TERRAIN_ROWS);
+  let geomW = 0;
+  let geomH = 0;
   let terrainHead = 0;
   let terrainTick = 0;
+
+  function resize(v) {
+    const {w: W, h: H} = v;
+    geomW = W;
+    geomH = H;
+    const cx = W * 0.5;
+    const topY = H * 0.14;
+    const botY = H * 0.94;
+    for (let r = 0; r < TERRAIN_ROWS; r++) {
+      const depth = (r + 1) / TERRAIN_ROWS;
+      const persp = 0.42 + depth * 0.58;
+      const rowW = W * 0.92 * persp;
+      rowWidth[r] = rowW;
+      rowLeftX[r] = cx - rowW * 0.5;
+      rowStepX[r] = rowW / (TERRAIN_COLS - 1);
+      rowYBase[r] = topY + Math.pow(depth, 1.35) * (botY - topY);
+      rowAmp[r] = (H * 0.40) * (0.45 + depth * 0.55) / 255;
+    }
+  }
 
   function draw(v) {
     v.sampleBars();
     v.clear();
     const {w: W, h: H, ctx, bars} = v;
+    if (W !== geomW || H !== geomH) resize(v);
 
     if ((++terrainTick & 1) === 0) {
       terrainHead = (terrainHead + 1) % TERRAIN_ROWS;
@@ -30,33 +62,24 @@
       }
     }
 
-    const cx = W * 0.5;
-    const topY = H * 0.14;
-    const botY = H * 0.94;
     ctx.lineWidth = 2;
+    ctx.fillStyle = '#05070b';
 
     for (let r = 0; r < TERRAIN_ROWS; r++) {
-      const depth = (r + 1) / TERRAIN_ROWS;
       const rowIdx = (terrainHead + 1 + r) % TERRAIN_ROWS;
       const base = rowIdx * TERRAIN_COLS;
-      const persp = 0.42 + depth * 0.58;
-      const rowW = W * 0.92 * persp;
-      const leftX = cx - rowW * 0.5;
-      const stepX = rowW / (TERRAIN_COLS - 1);
-      const yBase = topY + Math.pow(depth, 1.35) * (botY - topY);
-      const amp = (H * 0.40) * (0.45 + depth * 0.55);
+      const leftX = rowLeftX[r];
+      const stepX = rowStepX[r];
+      const yBase = rowYBase[r];
+      const amp = rowAmp[r];
 
       ctx.beginPath();
       ctx.moveTo(leftX, yBase + 18);
       for (let c = 0; c < TERRAIN_COLS; c++) {
-        const val = terrainBuf[base + c] / 255;
-        const u = (c / (TERRAIN_COLS - 1)) * 2 - 1;
-        const taper = Math.max(0.08, 1 - u * u * 0.70);
-        ctx.lineTo(leftX + c * stepX, yBase - val * taper * amp);
+        ctx.lineTo(leftX + c * stepX, yBase - terrainBuf[base + c] * taperLUT[c] * amp);
       }
-      ctx.lineTo(leftX + rowW, yBase + 18);
+      ctx.lineTo(leftX + rowWidth[r], yBase + 18);
       ctx.closePath();
-      ctx.fillStyle = '#05070b';
       ctx.fill();
 
       ctx.strokeStyle = terrainColors[r];
@@ -64,5 +87,5 @@
     }
   }
 
-  registerVisualizer('terrain', {draw});
+  registerVisualizer('terrain', {resize, draw});
 })();

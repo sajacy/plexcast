@@ -1,5 +1,14 @@
 /* 80s Synthwave Outrun grid with pre-rendered striped retro sun and audio-reactive horizon mountains. */
 (() => {
+  const MT_PTS = 24;
+  const mtMask = new Float32Array(MT_PTS);
+  const mtBin = new Uint8Array(MT_PTS);
+  for (let i = 0; i < MT_PTS; i++) {
+    const dist = Math.abs((i / (MT_PTS - 1)) * 2 - 1);
+    mtMask[i] = dist < 0.22 ? 0 : Math.pow((dist - 0.22) / 0.78, 1.15);
+    mtBin[i] = Math.min(47, Math.floor(dist * 32));
+  }
+
   let outrunBgCanvas = null;
   let outrunVGridPath = null;
   let outrunPhase = 0;
@@ -84,16 +93,13 @@
     }
     ctx.stroke();
 
-    const pts = 24;
-    const stepX = W / (pts - 1);
-    const maxMt = horizonY * 0.62;
+    const stepX = W / (MT_PTS - 1);
+    const maxMt = (horizonY * 0.62) / 255;
     ctx.beginPath();
     ctx.moveTo(0, horizonY);
-    for (let i = 0; i < pts; i++) {
-      const dist = Math.abs((i / (pts - 1)) * 2 - 1);
-      const mask = dist < 0.22 ? 0 : Math.pow((dist - 0.22) / 0.78, 1.15);
-      const binIdx = Math.min(numBars - 1, Math.floor(dist * 32));
-      const h = (bars[binIdx] / 255) * maxMt * mask;
+    for (let i = 0; i < MT_PTS; i++) {
+      const binIdx = mtBin[i] < numBars ? mtBin[i] : numBars - 1;
+      const h = bars[binIdx] * maxMt * mtMask[i];
       ctx.lineTo(i * stepX, horizonY - h);
     }
     ctx.lineTo(W, horizonY);

@@ -164,6 +164,48 @@ def make_control_router(auth: AuthManager, hub: HubState, provider: PlexClient) 
                         str(msg.get("message", ""))[:320],
                         msg.get("gen"),
                     )
+                elif kind == "viz_diag":
+                    logger.info(
+                        "Viz diag: mode=%s src=%s fps=%.1f raf=%.1f data=%.1f "
+                        "rafDt=%.1f/%.1fms drawDt=%.1f/%.1fms jank=%d rafLag=%.1f/%.1fms "
+                        "sample=%.2fms draw=%.2f/%.2f/%.2fms lt=%d/%.0fms heap=%dMB "
+                        "canvas=%sx%s css=%sx%s win=%sx%s fs=%s desync=%s dpr=%s cores=%s "
+                        "lat=%.0f+%.0fms off=%sms err=%sms gpu=%s",
+                        str(msg.get("mode", ""))[:16],
+                        str(msg.get("source", ""))[:12],
+                        float(msg.get("fps") or 0.0),
+                        float(msg.get("rafFps") or 0.0),
+                        float(msg.get("dataFps") or 0.0),
+                        float(msg.get("rafDtP95Ms") or 0.0),
+                        float(msg.get("rafDtMaxMs") or 0.0),
+                        float(msg.get("drawDtP95Ms") or 0.0),
+                        float(msg.get("drawDtMaxMs") or 0.0),
+                        int(msg.get("jankFrames") or 0),
+                        float(msg.get("rafLagAvgMs") or 0.0),
+                        float(msg.get("rafLagMaxMs") or 0.0),
+                        float(msg.get("sampleAvgMs") or 0.0),
+                        float(msg.get("drawAvgMs") or 0.0),
+                        float(msg.get("drawP95Ms") or 0.0),
+                        float(msg.get("drawMaxMs") or 0.0),
+                        int(msg.get("ltCount") or 0),
+                        float(msg.get("ltMaxMs") or 0.0),
+                        int(msg.get("heapMB") or 0),
+                        int(msg.get("canvasW") or 0),
+                        int(msg.get("canvasH") or 0),
+                        int(msg.get("cssW") or 0),
+                        int(msg.get("cssH") or 0),
+                        int(msg.get("winW") or 0),
+                        int(msg.get("winH") or 0),
+                        int(msg.get("fs") or 0),
+                        int(msg.get("desync") or 0),
+                        msg.get("dpr"),
+                        msg.get("cores"),
+                        float(msg.get("baseLatMs") or 0.0),
+                        float(msg.get("outLatMs") or 0.0),
+                        int(msg.get("offsetMs") or 0),
+                        msg.get("syncErrMs"),
+                        str(msg.get("gpu", ""))[:48],
+                    )
         except WebSocketDisconnect:
             pass
         finally:

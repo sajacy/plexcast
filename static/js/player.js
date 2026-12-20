@@ -154,6 +154,9 @@ window.plexcastDiag = () => liveStream.diag({
   trackStartStreamMs,
   estimatedPosMs: getEstimatedPosMs(),
   serverFft: typeof isServerFftActive === 'function' ? isServerFftActive() : false,
+  viz: (window.PlexCastVizDiag && typeof window.PlexCastVizDiag.snapshot === 'function')
+    ? window.PlexCastVizDiag.snapshot()
+    : null,
 });
 
 function getEstimatedPosMs() {
@@ -204,7 +207,7 @@ function updateTimelineUI() {
 
 const makeTrackRow = (trk, {indexLabel, onClick}) => el('div', {cls: 'track-row', onclick: onClick},
   indexLabel !== undefined && el('div', {cls: 'row-idx', text: indexLabel}),
-  artImg(trk.thumb, {cls: 'row-art', alt: ''}),
+  artImg(trk.thumb, {cls: 'row-art', loading: 'lazy', alt: ''}),
   el('div', {cls: 'row-meta'},
     el('div', {cls: 'row-title', text: trk.title || 'Unknown Track'}),
     el('div', {cls: 'row-sub', text: trk.subtitle || trk.artist || ''}),
@@ -521,9 +524,12 @@ async function toggleFullscreen() {
     return showToast(`Fullscreen unchanged (${dims}) — requires Park`);
   }
   try {
+    // Preserve existing query params (e.g. diag=1, token) when redirecting into YouTube fullscreen
+    const ytTarget = new URL(location.href);
+    ytTarget.searchParams.set('fft', '1');
     sessionStorage.setItem('plexcast_fs_yt', String(Date.now()));
     showToast(`Opening YouTube fullscreen (${dims})...`);
-    window.top.location.href = 'https://www.youtube.com/redirect?q=' + encodeURIComponent(location.href);
+    window.top.location.href = 'https://www.youtube.com/redirect?q=' + encodeURIComponent(ytTarget.toString());
   } catch {
     showToast(`Fullscreen unavailable (${dims})`);
   }

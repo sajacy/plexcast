@@ -36,10 +36,13 @@ def build_visualizer_bundle() -> str:
     return "\n;\n".join(parts) + "\n"
 
 
-def render_static_html(filename: str) -> str:
+def render_static_html(filename: str, *, include_diag: bool = False) -> str:
     ver = compute_asset_version()
     html = (STATIC_DIR / filename).read_text(encoding="utf-8")
     icons = STATIC_DIR / "icons.svg"
     if "{{INLINE_ICONS}}" in html and icons.exists():
         html = html.replace("{{INLINE_ICONS}}", icons.read_text(encoding="utf-8"))
+    if "{{DIAG_SCRIPTS}}" in html:
+        diag_tag = '<script defer src="/car/static/js/viz_diag.js"></script>' if include_diag else ""
+        html = html.replace("{{DIAG_SCRIPTS}}", diag_tag)
     return _STATIC_REF_RE.sub(rf"\1?v={ver}\2", html)

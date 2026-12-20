@@ -56,8 +56,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.mount("/car/static", StaticFiles(directory=str(STATIC_DIR)), name="car-static")
 
     @app.get("/car/player")
-    async def player_page(token: str = "") -> HTMLResponse:
-        resp = HTMLResponse(render_static_html("player.html"), headers={"Cache-Control": "no-cache"})
+    async def player_page(token: str = "", diag: int = 0) -> HTMLResponse:
+        resp = HTMLResponse(
+            render_static_html("player.html", include_diag=(diag == 1)),
+            headers={"Cache-Control": "no-cache"},
+        )
         if token and token == cfg.player_token:
             resp.set_cookie("car_token", token, httponly=True, samesite="lax", max_age=86400 * 30)
         return resp
