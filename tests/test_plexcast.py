@@ -1337,5 +1337,240 @@ console.log('ENGINE_PROBE_OK');
         self.assertIn("ENGINE_PROBE_OK", res.stdout)
 
 
+class DjVoiceoverTests(unittest.IsolatedAsyncioTestCase):
+    def test_voice_style_catalog_and_prompt_generation(self) -> None:
+        from plexcast.dj import (
+            DJ_VOICE_STYLES,
+            build_director_prompt,
+            build_tts_payload,
+            fallback_spoken_line,
+            normalize_voice_style,
+        )
+
+        self.assertEqual(
+            set(DJ_VOICE_STYLES.keys()),
+            {"male_deep", "male_quippy", "female_smoky", "female_chipper"},
+        )
+        self.assertEqual(normalize_voice_style("off"), "off")
+        self.assertEqual(normalize_voice_style("female_smoky"), "female_smoky")
+        self.assertEqual(normalize_voice_style("unknown"), "male_deep")
+
+        p_default = build_director_prompt("Coffee stop ahead!", "Remote", "male_deep")
+        self.assertIn("Coffee stop ahead!", p_default)
+        self.assertNotIn("Sender: Remote", p_default)
+        self.assertEqual(fallback_spoken_line("Coffee stop ahead!", "Remote"), "Coffee stop ahead!")
+
+        p_named = build_director_prompt("Happy birthday!", "Alex", "female_chipper")
+        self.assertIn("Sender: Alex", p_named)
+        self.assertIn("Happy birthday!", p_named)
+        self.assertEqual(
+            fallback_spoken_line("Happy birthday!", "Alex"),
+            "Shoutout from Alex! <short pause> Happy birthday!",
+        )
+
+        # Gemini 3.8 payload separates verbatim text from speechMetadata.style and uses voiceConfig.voice
+        for m38 in ("gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts"):
+            p38 = build_tts_payload(m38, "Aoede", "Hey <short pause> drive safe!", "warm, smoky")
+            part38 = p38["contents"][0]["parts"][0]
+            self.assertEqual(part38["text"], "Hey <short pause> drive safe!")
+            self.assertEqual(part38["speechMetadata"], {"style": "warm, smoky"})
+            self.assertEqual(p38["generationConfig"]["speechConfig"]["voiceConfig"], {"voice": "Aoede"})
+
+        # Pre-3.8 models strip inline tags and use prebuiltVoiceConfig
+        for m_old in ("gemini-3.1-flash-tts-preview", "gemini-2.5-flash-preview-tts"):
+            p_old = build_tts_payload(m_old, "Aoede", "Hey <short pause> drive safe!", "warm, smoky")
+            part_old = p_old["contents"][0]["parts"][0]
+            self.assertNotIn("<short pause>", part_old["text"])
+            self.assertNotIn("speechMetadata", part_old)
+            self.assertEqual(
+                p_old["generationConfig"]["speechConfig"]["voiceConfig"],
+                {"prebuiltVoiceConfig": {"voiceName": "Aoede"}},
+            )
+
+    def test_trim_and_normalize_pcm_trims_silence_and_normalizes_peak(self) -> None:
+        from array import array
+        from plexcast.dj import trim_and_normalize_pcm
+
+        lead = [0, 0] * 12000      # 250ms silence
+        tone = [1000, -1000] * 4800  # 100ms quiet tone
+        tail = [0, 0] * 12000      # 250ms silence
+        raw = array("h", lead + tone + tail).tobytes()
+
+        out = trim_and_normalize_pcm(raw)
+        self.assertTrue(out)
+        # Expect ~100ms + 40ms pad each side = ~180ms (8640 stereo frames * 4 = 34560 bytes)
+        self.assertLess(len(out), len(raw))
+        self.assertGreater(len(out), 4800 * 4)
+        samples = array("h")
+        samples.frombytes(out)
+        peak = max(abs(x) for x in samples)
+        self.assertGreater(peak, 3500)  # normalized upward (clamped at 4x = 4000)
+
+    def test_voiceover_mixer_idle_passthrough_and_ducking_envelope(self) -> None:
+        from array import array
+        from plexcast.dj import (
+            DUCK_GAIN,
+            FADE_DOWN_FRAMES,
+            FADE_UP_FRAMES,
+            HOLD_TAIL_FRAMES,
+            INTER_CLIP_GAP_FRAMES,
+            VoiceoverMixer,
+        )
+
+        mixer = VoiceoverMixer()
+        music_100ms = array("h", [10000, 10000] * 4800).tobytes()
+        # Idle fast path returns exact bytes object
+        self.assertIs(mixer.mix(music_100ms), music_100ms)
+
+        clip_a = array("h", [5000, -5000] * 2400).tobytes()   # 50ms voice
+        clip_b = array("h", [4000, 4000] * 2400).tobytes()    # 50ms voice
+        mixer.enqueue(clip_a)
+        mixer.enqueue(clip_b)
+
+        # Feed enough music to cover fade-down + clip A + gap + clip B + hold + fade-up
+        total_frames = FADE_DOWN_FRAMES + 2400 + INTER_CLIP_GAP_FRAMES + 2400 + HOLD_TAIL_FRAMES + FADE_UP_FRAMES + 4800
+        music = array("h", [10000, 10000] * total_frames).tobytes()
+        out_bytes = mixer.mix(music)
+        out = array("h")
+        out.frombytes(out_bytes)
+
+        # Start is near 10000, end returns to 10000
+        self.assertGreater(out[0], 9900)
+        self.assertEqual(out[-1], 10000)
+
+        # Gap between clip A and clip B stays ducked (no pumping back to 1.0)
+        gap_mid_frame = FADE_DOWN_FRAMES + 2400 + INTER_CLIP_GAP_FRAMES // 2
+        expected_ducked = int(10000 * DUCK_GAIN)
+        self.assertAlmostEqual(out[gap_mid_frame * 2], expected_ducked, delta=10)
+
+        # During clip A, voice is mixed cleanly without wraparound
+        speak_frame = FADE_DOWN_FRAMES + 100
+        self.assertGreater(out[speak_frame * 2], expected_ducked + 3000)
+        self.assertLess(out[speak_frame * 2 + 1], 0)
+        self.assertEqual(mixer._state, "idle")
+
+    async def test_synthesize_dj_shoutout_payload_and_fallback(self) -> None:
+        import base64
+        import json as _json
+        import os
+        from unittest.mock import patch
+        from plexcast import dj
+
+        expected_order = [
+            "gemini-3.8-flash-lite-tts",
+            "gemini-3.8-flash-tts",
+            "gemini-3.1-flash-tts-preview",
+            "gemini-2.5-flash-preview-tts",
+        ]
+        self.assertEqual(dj.DEFAULT_TTS_MODEL, expected_order[0])
+        self.assertEqual(list(dj.FALLBACK_TTS_MODELS), expected_order[1:])
+        audio_b64 = base64.b64encode(b"\x00\x00" * 100).decode("ascii")
+
+        def _make_dir_resp(style: str, text: str):
+            return SimpleNamespace(
+                status_code=200,
+                text="",
+                json=lambda: {
+                    "candidates": [
+                        {"content": {"parts": [{"text": _json.dumps({"style": style, "text": text})}]}}
+                    ]
+                },
+            )
+
+        def _make_ok_resp(mime: str = "audio/wav"):
+            return SimpleNamespace(
+                status_code=200,
+                text="",
+                json=lambda: {
+                    "candidates": [
+                        {
+                            "finishReason": "STOP",
+                            "content": {"parts": [{"inlineData": {"mimeType": mime, "data": audio_b64}}]},
+                        }
+                    ]
+                },
+            )
+
+        async def _fake_decode(raw: bytes, mime: str) -> bytes:
+            return b"\x01\x00\x01\x00" * 48
+
+        # Case 1: Director ok -> 3.8-lite empty 200 -> 3.8-flash 429 -> 3.1 timeout -> 2.5 ok
+        calls_chain: list[tuple[str, dict[str, Any]]] = []
+
+        class _ChainHTTP:
+            async def post(self, url: str, headers: dict[str, Any], json: dict[str, Any], timeout: float):
+                calls_chain.append((url, json))
+                if len(calls_chain) == 1:
+                    return _make_dir_resp("warm, smoky, slow", "Hey Sam! <short pause> Nice drive!")
+                if len(calls_chain) == 2:
+                    return SimpleNamespace(
+                        status_code=200,
+                        text="",
+                        json=lambda: {"candidates": [{"finishReason": "OTHER", "content": {"parts": []}}]},
+                    )
+                if len(calls_chain) == 3:
+                    return SimpleNamespace(status_code=429, text="quota", json=lambda: {})
+                if len(calls_chain) == 4:
+                    raise TimeoutError("timed out")
+                return _make_ok_resp()
+
+        # Case 2: All TTS models return 429 -> (None, "rate_limited")
+        class _AllRateLimitedHTTP:
+            async def post(self, url: str, headers: dict[str, Any], json: dict[str, Any], timeout: float):
+                if "generateContent" in url and dj.DEFAULT_DIRECTOR_MODEL in url:
+                    return _make_dir_resp("warm, smoky", "Hi!")
+                return SimpleNamespace(status_code=429, text="quota", json=lambda: {})
+
+        # Case 3: All TTS models time out -> (None, "timeout")
+        class _AllTimeoutHTTP:
+            async def post(self, url: str, headers: dict[str, Any], json: dict[str, Any], timeout: float):
+                if dj.DEFAULT_DIRECTOR_MODEL in url:
+                    raise RuntimeError("director down")
+                raise TimeoutError("timed out")
+
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}), patch.object(dj, "decode_to_belt_pcm", _fake_decode):
+            pcm1, reason1 = await dj.synthesize_dj_shoutout(
+                _ChainHTTP(),  # type: ignore[arg-type]
+                Settings(),
+                text="Nice drive!",
+                sender="Sam",
+                voice_style="female_smoky",
+            )
+            pcm2, reason2 = await dj.synthesize_dj_shoutout(
+                _AllRateLimitedHTTP(),  # type: ignore[arg-type]
+                Settings(),
+                text="Nice drive!",
+                sender="Sam",
+                voice_style="female_smoky",
+            )
+            pcm3, reason3 = await dj.synthesize_dj_shoutout(
+                _AllTimeoutHTTP(),  # type: ignore[arg-type]
+                Settings(),
+                text="Nice drive!",
+                sender="Sam",
+                voice_style="female_smoky",
+            )
+
+        self.assertEqual((pcm1, reason1), (b"\x01\x00\x01\x00" * 48, ""))
+        self.assertEqual((pcm2, reason2), (None, "rate_limited"))
+        self.assertEqual((pcm3, reason3), (None, "timeout"))
+
+        # Verify exact model order across the chain
+        self.assertEqual(len(calls_chain), 5)
+        self.assertIn(f"{dj.DEFAULT_DIRECTOR_MODEL}:generateContent", calls_chain[0][0])
+        for idx, model in enumerate(expected_order, start=1):
+            self.assertIn(f"{model}:generateContent", calls_chain[idx][0])
+        self.assertEqual(
+            calls_chain[1][1]["contents"][0]["parts"][0]["speechMetadata"],
+            {"style": "warm, smoky, slow"},
+        )
+        self.assertEqual(
+            calls_chain[2][1]["contents"][0]["parts"][0]["speechMetadata"],
+            {"style": "warm, smoky, slow"},
+        )
+        self.assertNotIn("<short pause>", calls_chain[3][1]["contents"][0]["parts"][0]["text"])
+        self.assertNotIn("<short pause>", calls_chain[4][1]["contents"][0]["parts"][0]["text"])
+
+
 if __name__ == "__main__":
     unittest.main()

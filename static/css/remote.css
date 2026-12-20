@@ -713,3 +713,49 @@
   body.embed .song-row-t { font-size: 16px; }
   body.embed nav.tabs { padding: 8px 16px; }
   body.embed .tab-btn { font-size: 12px; padding: 6px 0; }
+
+  /* Shoutout DJ voice style picker */
+  .voice-label {
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--sub);
+    margin: 2px 0 8px;
+  }
+  .voice-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+  .voice-off-row {
+    margin-bottom: 12px;
+  }
+  .voice-pill {
+    width: 100%;
+    padding: 10px 10px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--txt);
+    font-family: var(--font);
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.14s, border-color 0.14s, color 0.14s;
+  }
+  .voice-pill.voice-off {
+    color: var(--sub);
+    font-size: 12px;
+    padding: 8px 10px;
+  }
+  .voice-pill.active {
+    background: rgba(0, 212, 255, 0.14);
+    border-color: var(--acc);
+    color: var(--acc);
+  }
+  #shoutoutSendBtn:disabled {
+    opacity: 0.65;
+    cursor: default;
+  }

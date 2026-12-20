@@ -318,29 +318,66 @@ async function proposeQueueClear() {
   }
 }
 
+const SHOUTOUT_VOICES = [
+  {id: 'male_deep', label: 'Male — Deep voice'},
+  {id: 'male_quippy', label: 'Male — Quippy'},
+  {id: 'female_smoky', label: 'Female — Smoky'},
+  {id: 'female_chipper', label: 'Female — Chipper'},
+];
+let shoutoutVoice = localStorage.getItem('plexcast_shoutout_voice') || 'male_deep';
+
+function selectShoutoutVoice(id) {
+  shoutoutVoice = id;
+  try { localStorage.setItem('plexcast_shoutout_voice', id); } catch {}
+  $$('.voice-pill').forEach(b => b.classList.toggle('active', b.dataset.voice === id));
+}
+
 async function sendShoutout() {
   const input = $('shoutoutInput');
   const fromInput = $('shoutoutFrom');
+  const btn = $('shoutoutSendBtn');
   if (!input) return;
   const text = (input.value || '').trim();
   if (!text) return;
   const typedFrom = (fromInput && fromInput.value || '').trim();
   const sender = typedFrom || (localStorage.getItem('plexcast_shoutout_from') || 'Remote').trim() || 'Remote';
   localStorage.setItem('plexcast_shoutout_from', sender);
+  const origLabel = btn ? btn.textContent : 'Send Shoutout';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = shoutoutVoice === 'off' ? 'Sending...' : 'Generating DJ voice...';
+  }
   try {
     const r = await fetch('/car/api/shoutout' + tokQ, {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({text, sender}),
+      body: JSON.stringify({text, sender, voice_style: shoutoutVoice}),
     });
+    const d = await r.json().catch(() => ({}));
     if (!r.ok) {
-      const d = await r.json().catch(() => ({}));
       return showToast(d.detail || 'Could not send shoutout');
     }
     input.value = '';
-    showToast('Shoutout sent to player screens');
+    if (d.voiced) {
+      showToast('DJ shoutout on air!');
+    } else if (shoutoutVoice === 'off') {
+      showToast('Shoutout sent to player screens');
+    } else {
+      const reasons = {
+        rate_limited: 'DJ rate limited',
+        timeout: 'DJ timed out',
+        no_listeners: 'no player listening',
+        no_api_key: 'Gemini key not set',
+      };
+      showToast(`Shoutout sent (text only — ${reasons[d.voice_reason] || 'DJ unavailable'})`);
+    }
   } catch (e) {
     showToast('Shoutout failed: ' + e.message);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = origLabel;
+    }
   }
 }
 
@@ -418,7 +455,27 @@ function openShoutoutView() {
       placeholder: 'Message (e.g. Coffee stop at exit 42?)',
       style: shoutoutInputStyle,
     }),
+    el('div', {cls: 'voice-label', text: 'DJ Voice Style'}),
+    el('div', {cls: 'voice-grid'},
+      SHOUTOUT_VOICES.map(v => el('button', {
+        cls: 'voice-pill' + (shoutoutVoice === v.id ? ' active' : ''),
+        'data-voice': v.id,
+        type: 'button',
+        onclick: () => selectShoutoutVoice(v.id),
+        text: v.label,
+      })),
+    ),
+    el('div', {cls: 'voice-off-row'},
+      el('button', {
+        cls: 'voice-pill voice-off' + (shoutoutVoice === 'off' ? ' active' : ''),
+        'data-voice': 'off',
+        type: 'button',
+        onclick: () => selectShoutoutVoice('off'),
+        text: 'Text only (no DJ voice)',
+      }),
+    ),
     el('button', {
+      id: 'shoutoutSendBtn',
       cls: 'btn-primary',
       onclick: sendShoutout,
       text: 'Send Shoutout',
