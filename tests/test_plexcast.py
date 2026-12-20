@@ -160,6 +160,38 @@ class PlexProviderTests(unittest.TestCase):
         self.assertEqual(item["container"], "flac")
         self.assertEqual(item["stream_url"], "/car/stream/123")
 
+    def test_fetch_art_uses_plex_transcode_400_no_upscale(self) -> None:
+        calls: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+
+        class _FakeHTTP:
+            async def get(self, url: str, headers: dict[str, Any], params: dict[str, Any]):
+                calls.append((url, headers, params))
+                return SimpleNamespace(
+                    status_code=200,
+                    content=b"jpeg-bytes",
+                    headers={"content-type": "image/jpeg"},
+                )
+
+        client = PlexClient(Settings(plex_url="http://plex.local:32400", plex_token="tok"))
+        client.http = _FakeHTTP()  # type: ignore[assignment]
+        content, media_type = asyncio.run(client.fetch_art("/library/metadata/123/thumb/456"))
+
+        self.assertEqual((content, media_type), (b"jpeg-bytes", "image/jpeg"))
+        self.assertEqual(len(calls), 1)
+        url, headers, params = calls[0]
+        self.assertEqual(url, "http://plex.local:32400/photo/:/transcode")
+        self.assertEqual(headers, {"X-Plex-Token": "tok"})
+        self.assertEqual(
+            params,
+            {
+                "url": "/library/metadata/123/thumb/456",
+                "width": 400,
+                "height": 400,
+                "minSize": 1,
+                "upscale": 0,
+            },
+        )
+
     def test_static_html_injects_asset_hash_and_uses_defer(self) -> None:
         ver = compute_asset_version()
         self.assertEqual(len(ver), 8)
@@ -171,6 +203,12 @@ class PlexProviderTests(unittest.TestCase):
         self.assertIn(f'<script defer src="/car/static/js/stream_sync.js?v={ver}"></script>', html)
         self.assertIn(f'<script defer src="/car/static/js/player.js?v={ver}"></script>', html)
         self.assertIn(f'<script defer src="/car/visualizers.bundle.js?v={ver}"></script>', html)
+        self.assertNotIn("viz_diag.js", html)
+        self.assertNotIn("{{DIAG_SCRIPTS}}", html)
+
+        diag_html = render_static_html("player.html", include_diag=True)
+        self.assertIn(f'<script defer src="/car/static/js/viz_diag.js?v={ver}"></script>', diag_html)
+        self.assertNotIn("{{DIAG_SCRIPTS}}", diag_html)
 
     def test_visualizer_plugins_are_encapsulated_and_concat_safe(self) -> None:
         viz_dir = STATIC_DIR / "js" / "visualizers"
@@ -246,9 +284,13 @@ class HubStateTests(unittest.IsolatedAsyncioTestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self._history_file = Path(self._tmp.name) / "history.json"
+        self._queue_file = Path(self._tmp.name) / "queue.json"
 
     def _hub(self) -> HubState:
-        return HubState(cfg=Settings(history_file=self._history_file), provider=_StubProvider())
+        return HubState(
+            cfg=Settings(history_file=self._history_file, queue_file=self._queue_file),
+            provider=_StubProvider(),
+        )
 
     async def test_broadcast_shoutout_sends_message_to_clients(self) -> None:
         hub = self._hub()
@@ -339,6 +381,44 @@ class HubStateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(restarted.data["history"], [])
         self.assertEqual(restarted.data["stream_gen"], gen)
         self.assertEqual(self._hub().data["history"], [])
+
+    async def test_queue_and_current_track_persist_across_restarts_and_mutations(self) -> None:
+        hub = self._hub()
+        tracks = [{"track_id": str(i), "title": f"Q{i}", "duration_ms": 100000} for i in range(1, 5)]
+        await hub.enqueue_tracks(tracks)
+        self.assertEqual(hub.current_track()["track_id"], "1")
+        self.assertEqual([t["track_id"] for t in hub.data["queue"]], ["2", "3", "4"])
+
+        # Fresh HubState simulates restart: restores current_track + queue, paused
+        restarted = self._hub()
+        self.assertFalse(restarted.data["playing"])
+        self.assertEqual(restarted.current_track()["track_id"], "1")
+        self.assertEqual([t["track_id"] for t in restarted.data["queue"]], ["2", "3", "4"])
+        self.assertEqual(restarted.data["status_text"], "Paused Q1")
+
+        # Remove item persists
+        ok, _ = await restarted.propose_remove_queue_item(restarted.data["queue_rev"], 1, "3")
+        self.assertTrue(ok)
+        self.assertEqual([t["track_id"] for t in self._hub().data["queue"]], ["2", "4"])
+
+        # Single-track play_now persists new current_track without losing queue
+        await restarted.play_now_tracks([{"track_id": "99", "title": "Now", "duration_ms": 100000}])
+        after_play_now = self._hub()
+        self.assertEqual(after_play_now.current_track()["track_id"], "99")
+        self.assertEqual([t["track_id"] for t in after_play_now.data["queue"]], ["2", "4"])
+
+        # Clear queue persists empty queue while preserving current_track
+        ok, _ = await restarted.propose_clear_queue(restarted.data["queue_rev"])
+        self.assertTrue(ok)
+        after_clear = self._hub()
+        self.assertEqual(after_clear.current_track()["track_id"], "99")
+        self.assertEqual(after_clear.data["queue"], [])
+
+        # Corrupt queue.json falls back cleanly to (None, [])
+        self._queue_file.write_text("{not valid json", encoding="utf-8")
+        corrupt = self._hub()
+        self.assertIsNone(corrupt.current_track())
+        self.assertEqual(corrupt.data["queue"], [])
 
     async def test_bump_stream_sends_eof_sentinel_to_stale_subs(self) -> None:
         hub = self._hub()
@@ -1032,7 +1112,9 @@ class ServerFftTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(silent), 2)
         self.assertTrue(all(len(f) == FRAME_BYTES for f in silent))
         ts0, ts1 = struct.unpack("<I", silent[0][:4])[0], struct.unpack("<I", silent[1][:4])[0]
-        self.assertLess(ts0, ts1)
+        # 100ms chunk ending at belt_ms=1000 -> base_ms=900; N=1024 @ 48kHz midpoint = 10ms
+        self.assertEqual(ts0, 910)
+        self.assertEqual(ts1, 960)
         self.assertEqual(max(silent[1][4 : 4 + NUM_BARS]), 0)
         self.assertTrue(all(b == 128 for b in silent[1][4 + NUM_BARS :]))
 
@@ -1084,6 +1166,175 @@ class ServerFftTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(non_sub_received, [])
         self.assertNotIn(dead, room.fft_subs)
         self.assertNotIn(dead, room.clients)
+
+    def test_engine_js_interpolation_sync_offset_and_diag(self) -> None:
+        if not shutil.which("node"):
+            self.skipTest("Node.js not available")
+        engine_js = STATIC_DIR / "js" / "visualizers" / "engine.js"
+        diag_js = STATIC_DIR / "js" / "viz_diag.js"
+        engine_probe = r"""
+const fs = require('fs');
+const vm = require('vm');
+const assert = require('assert');
+
+const engineSrc = fs.readFileSync(process.argv[1], 'utf8');
+const diagSrc = fs.readFileSync(process.argv[2], 'utf8');
+
+function makeEnv(search) {
+  const store = Object.create(null);
+  const btn = { textContent: '0ms', classList: { toggled: false, toggle(cls, v) { this.toggled = !!v; } } };
+  const sent = [];
+  let now = 1000;
+  const sandbox = {
+    location: { search },
+    URL,
+    URLSearchParams,
+    localStorage: { getItem: k => store[k] ?? null, setItem: (k, v) => { store[k] = String(v); } },
+    document: {
+      hidden: false,
+      getElementById: id => (id === 'vizSyncBtn' ? btn : null),
+      querySelectorAll: () => [],
+      addEventListener: () => {},
+    },
+    window: { devicePixelRatio: 2, addEventListener: () => {} },
+    navigator: { hardwareConcurrency: 4 },
+    performance: { now: () => now },
+    audio: { paused: false, currentTime: 1.05, readyState: 4, addEventListener: () => {} },
+    wsSend: msg => sent.push(msg),
+    showToast: () => {},
+    DataView, ArrayBuffer, Uint8Array, Uint16Array, Float32Array, Set, Math, Object, Array, Number, String, Date,
+    isFinite: Number.isFinite,
+  };
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(engineSrc, ctx, { filename: 'engine.js' });
+  return { sandbox, ctx, store, btn, sent, setNow: (t) => { now = t; } };
+}
+
+function makeFrame(beltMs, barVal, waveVal) {
+  const buf = new ArrayBuffer(4 + 48 + 256 * 2);
+  new DataView(buf).setUint32(0, beltMs, true);
+  const bytes = new Uint8Array(buf);
+  bytes.fill(barVal, 4, 52);
+  bytes.fill(waveVal, 52, 564);
+  return buf;
+}
+
+// 1. Standalone engine without viz_diag.js (no telemetry globals leaked)
+{
+  const env = makeEnv('?fft=1');
+  const vizCtx = vm.runInContext('vizCtx', env.ctx);
+  assert.strictEqual(vm.runInContext('typeof vizProf', env.ctx), 'undefined');
+  assert.strictEqual(typeof env.sandbox.window.PlexCastVizEngine, 'object');
+
+  // Feed two bracketing frames at 1000ms (val=40) and 1100ms (val=140); speaker is at 1050ms -> expect 90
+  env.sandbox.onServerFftFrame(makeFrame(1000, 40, 100));
+  env.sandbox.onServerFftFrame(makeFrame(1100, 140, 200));
+  env.sandbox.sampleFreqBars();
+  assert.strictEqual(vizCtx.bars[0], 90);
+  assert.strictEqual(vizCtx.bars[47], 90);
+
+  // Wave snaps to nearest frame without crossfading
+  env.sandbox.audio.currentTime = 1.02;
+  env.sandbox.sampleWave();
+  assert.strictEqual(vizCtx.wave[0], 100);
+  env.sandbox.audio.currentTime = 1.08;
+  env.sandbox.sampleWave();
+  assert.strictEqual(vizCtx.wave[0], 200);
+
+  // Sync offset button cycles and shifts targetMs
+  env.sandbox.cycleVizSyncOffset();
+  assert.strictEqual(env.btn.textContent, '+50ms');
+  assert.strictEqual(env.btn.classList.toggled, true);
+  assert.strictEqual(env.store.plexcast_viz_offset_ms, '50');
+  env.sandbox.audio.currentTime = 1.10;
+  env.sandbox.sampleFreqBars();
+  assert.strictEqual(vizCtx.bars[0], 90);
+
+  // Loading viz_diag.js without diag=1 leaves it dormant (no auto-attach)
+  vm.runInContext(diagSrc, env.ctx, { filename: 'viz_diag.js' });
+  assert.strictEqual(env.sandbox.window.PlexCastVizDiag.snapshot(), null);
+}
+
+// 2. Opt-in ?diag=1 auto-attaches, wraps sampling cleanly, records metrics, flushes, and detaches
+{
+  const env = makeEnv('?fft=1&diag=1');
+  const engine = env.sandbox.window.PlexCastVizEngine;
+  const origSampleBars = engine.vizCtx.sampleBars;
+  vm.runInContext(diagSrc, env.ctx, { filename: 'viz_diag.js' });
+  assert.notStrictEqual(engine.vizCtx.sampleBars, origSampleBars);
+
+  // Capture observer installed by auto-attach
+  let capturedObs = null;
+  const origSetObs = engine.setObserver;
+  engine.setObserver = (obs) => { capturedObs = obs; origSetObs(obs); };
+  const handle = env.sandbox.window.PlexCastVizDiag.attach(engine);
+  assert.ok(capturedObs);
+
+  const plugin = { draw: (v) => { v.sampleBars(); } };
+  handle.reset(1000);
+  // Frame 1: bar=40
+  env.sandbox.onServerFftFrame(makeFrame(1000, 40, 100));
+  env.sandbox.onServerFftFrame(makeFrame(1100, 40, 100));
+  env.setNow(1002);
+  capturedObs.onRaf(1000, true);
+  capturedObs.runDraw(plugin, engine.vizCtx, true);
+  // Frame 2: unchanged signature
+  env.setNow(1054);
+  capturedObs.onRaf(1050, true);
+  capturedObs.runDraw(plugin, engine.vizCtx, true);
+  // Frame 3: changed signature (bar=140 at 1200/1300ms), dt=101ms -> jank
+  env.sandbox.audio.currentTime = 1.25;
+  env.sandbox.onServerFftFrame(makeFrame(1200, 140, 100));
+  env.sandbox.onServerFftFrame(makeFrame(1300, 140, 100));
+  env.setNow(1155);
+  capturedObs.onRaf(1150, true);
+  capturedObs.runDraw(plugin, engine.vizCtx, true);
+
+  const diag = env.sandbox.window.PlexCastVizDiag.snapshot(2000);
+  assert.strictEqual(diag.source, 'server_fft');
+  assert.strictEqual(diag.dpr, 2);
+  assert.strictEqual(diag.cores, 4);
+  assert.strictEqual(diag.syncErrMs, 0);
+  assert.strictEqual(diag.rafFps, 3.0);
+  assert.strictEqual(diag.fps, 3.0);
+  assert.strictEqual(diag.dataFps, 2.0);
+  assert.strictEqual(diag.jankFrames, 1);
+  assert.strictEqual(typeof diag.drawDtP95Ms, 'number');
+  assert.strictEqual(typeof diag.rafDtP95Ms, 'number');
+  assert.strictEqual(typeof diag.rafLagAvgMs, 'number');
+  assert.strictEqual(typeof diag.desync, 'number');
+  assert.strictEqual(typeof diag.gpu, 'string');
+
+  // Verify flush sends viz_diag payload when MIN_FRAMES (10) reached
+  for (let i = 0; i < 8; i++) {
+    env.setNow(1200 + i * 42);
+    capturedObs.onRaf(1198 + i * 42, true);
+    capturedObs.runDraw(plugin, engine.vizCtx, true);
+  }
+  handle.flush(2000);
+  assert.strictEqual(env.sent.length, 1);
+  assert.strictEqual(env.sent[0].type, 'viz_diag');
+
+  // Verify detach restores original sampleBars
+  handle.detach();
+  assert.strictEqual(engine.vizCtx.sampleBars, origSampleBars);
+  assert.strictEqual(env.sandbox.window.PlexCastVizDiag.snapshot(), null);
+}
+
+// 3. YouTube redirect retains existing query string while adding fft=1
+{
+  const ytTarget = new URL('https://host/car/player?diag=1&token=abc');
+  ytTarget.searchParams.set('fft', '1');
+  assert.strictEqual(ytTarget.searchParams.get('diag'), '1');
+  assert.strictEqual(ytTarget.searchParams.get('token'), 'abc');
+  assert.strictEqual(ytTarget.searchParams.get('fft'), '1');
+}
+
+console.log('ENGINE_PROBE_OK');
+"""
+        res = subprocess.run(["node", "-e", engine_probe, str(engine_js), str(diag_js)], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, f"engine.js VM check failed:\n{res.stderr}")
+        self.assertIn("ENGINE_PROBE_OK", res.stdout)
 
 
 if __name__ == "__main__":

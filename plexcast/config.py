@@ -26,6 +26,7 @@ class Settings:
     rp_origin: str = os.environ.get("RP_ORIGIN", "") or f"https://{os.environ.get('RP_ID', 'localhost')}"
     passkeys_file: Path = Path(os.environ.get("PASSKEYS_FILE", "/etc/plexcast/passkeys.json"))
     history_file: Path = Path(os.environ.get("HISTORY_FILE", "/etc/plexcast/history.json"))
+    queue_file: Path = Path(os.environ.get("QUEUE_FILE", "/etc/plexcast/queue.json"))
     passkey_user: str = os.environ.get("PASSKEY_USER", "plexcast")
     lan_prefixes: tuple[str, ...] = tuple(
         p.strip() for p in os.environ.get("LAN_PREFIXES", "127.,192.168.,10.").split(",") if p.strip()

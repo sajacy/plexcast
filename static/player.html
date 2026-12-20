@@ -79,7 +79,10 @@
         <button class="viz-pill" data-viz="ripples" onclick="setVizMode('ripples')">RIPPLES</button>
         <button class="viz-pill" data-viz="outrun" onclick="setVizMode('outrun')">OUTRUN</button>
       </div>
-      <button class="sm" style="color:var(--acc);" onclick="toggleVizDrawer()">CLOSE</button>
+      <div class="viz-actions">
+        <button id="vizSyncBtn" class="sm viz-sync-btn" onclick="cycleVizSyncOffset()" title="Adjust A/V visualizer sync offset">0ms</button>
+        <button class="sm" style="color:var(--acc);" onclick="toggleVizDrawer()">CLOSE</button>
+      </div>
     </div>
     <div class="viz-body">
       <div class="spec-frame">
@@ -128,5 +131,6 @@
 <script defer src="/car/static/js/stream_sync.js"></script>
 <script defer src="/car/static/js/player.js"></script>
 <script defer src="/car/visualizers.bundle.js"></script>
+{{DIAG_SCRIPTS}}
 </body>
 </html>

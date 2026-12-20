@@ -12,6 +12,7 @@ import asyncio
 from collections import deque
 from dataclasses import dataclass, field
 import json
+from pathlib import Path
 import time
 from typing import Any
 
@@ -30,6 +31,17 @@ PREROLL_BURST_MS = 1800                               # Initial burst so MSE fil
 HEARTBEAT_INTERVAL_S = 7.5
 IDLE_GRACE_S = 5.0                                    # Keep encoder alive across brief reconnects
 MAX_HISTORY = 100
+MAX_QUEUE = 500
+
+
+def _write_json_atomic(path: Path, payload: Any, label: str) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload), encoding="utf-8")
+        tmp.replace(path)
+    except OSError as exc:
+        logger.debug("Could not persist %s to %s: %s", label, path, exc)
 
 
 async def _kill_proc(proc: asyncio.subprocess.Process | None) -> None:
@@ -268,6 +280,12 @@ class HubState:
         self.belt = AudioBelt(bitrate=self.cfg.stream_bitrate)
         self.fft = FftAnalyzer()
         self.data["history"] = self._load_history()
+        cur, q = self._load_queue()
+        self.data["current_track"] = cur
+        self.data["queue"] = q
+        self.data["carousel"] = ([cur] if cur else []) + q[:17]
+        if cur:
+            self.data["status_text"] = f"Paused {cur.get('title', 'Track')}"
 
     def _load_history(self) -> list[dict[str, Any]]:
         path = self.cfg.history_file
@@ -282,14 +300,33 @@ class HubState:
         return []
 
     def _save_history(self) -> None:
-        path = self.cfg.history_file
+        _write_json_atomic(self.cfg.history_file, self.data["history"][-MAX_HISTORY:], "history")
+
+    def _load_queue(self) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+        path = self.cfg.queue_file
+        if not path.exists():
+            return None, []
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self.data["history"][-MAX_HISTORY:]), encoding="utf-8")
-            tmp.replace(path)
-        except OSError as exc:
-            logger.debug("Could not persist history to %s: %s", path, exc)
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, list):
+                items = [x for x in raw[:MAX_QUEUE] if isinstance(x, dict) and x.get("track_id")]
+                return None, items
+            if isinstance(raw, dict):
+                cur_raw = raw.get("current_track")
+                cur = cur_raw if isinstance(cur_raw, dict) and cur_raw.get("track_id") else None
+                q_raw = raw.get("queue")
+                q = [x for x in q_raw[:MAX_QUEUE] if isinstance(x, dict) and x.get("track_id")] if isinstance(q_raw, list) else []
+                return cur, q
+        except Exception as exc:
+            logger.warning("Failed to load queue from %s: %s", path, exc)
+        return None, []
+
+    def _save_queue(self) -> None:
+        _write_json_atomic(
+            self.cfg.queue_file,
+            {"current_track": self.data.get("current_track"), "queue": self.data["queue"][:MAX_QUEUE]},
+            "queue",
+        )
 
     # Convenience aliases for routes & tests
     @property
@@ -404,6 +441,7 @@ class HubState:
 
     def _bump_queue_rev(self) -> int:
         self.data["queue_rev"] = int(self.data.get("queue_rev", 0)) + 1
+        self._save_queue()
         return self.data["queue_rev"]
 
     async def broadcast_heartbeat(self, position_ms: int) -> None:
@@ -489,6 +527,8 @@ class HubState:
             if len(tracks) > 1:
                 self.data["queue"] = list(tracks[1:]) + self.data["queue"]
                 self._bump_queue_rev()
+            else:
+                self._save_queue()
             self.data["playing"] = True
             self.data["status_text"] = status or f"Playing {tracks[0].get('title', 'Track')}"
             self._reset_clock(0, playing=True)
@@ -600,6 +640,7 @@ class HubState:
                         self._bump_queue_rev()
                     self.data["current_track"] = hist.pop()
                     self._save_history()
+                    self._save_queue()
                     self.data["playing"] = True
                     self._reset_clock(0, playing=True)
             elif action == "clear_history":

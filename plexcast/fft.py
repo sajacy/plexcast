@@ -164,9 +164,11 @@ class FftAnalyzer:
         step_frames = total_frames // slices
         step_ms = chunk_ms // slices
         base_ms = max(0, belt_ms - chunk_ms)
+        # Stamp each slice at the exact midpoint of its leading FFT window (e.g. 10ms for N=1024 at 48kHz)
+        win_half_ms = int((min(self.n, step_frames) * 500) / SAMPLE_RATE)
         out: list[bytes] = []
         for s in range(slices):
             off = (s * step_frames) << 1
-            ts = base_ms + s * step_ms + (step_ms // 2)
+            ts = base_ms + s * step_ms + win_half_ms
             out.append(self._analyze_slice(samples, off, step_frames, ts))
         return out
