@@ -19,6 +19,7 @@ from typing import Any
 from fastapi import WebSocket
 
 from plexcast.config import Settings, logger
+from plexcast.dj import VoiceoverMixer
 from plexcast.fft import FftAnalyzer
 from plexcast.providers.base import MusicProvider
 
@@ -279,6 +280,7 @@ class HubState:
     def __post_init__(self) -> None:
         self.belt = AudioBelt(bitrate=self.cfg.stream_bitrate)
         self.fft = FftAnalyzer()
+        self.voiceover = VoiceoverMixer()
         self.data["history"] = self._load_history()
         cur, q = self._load_queue()
         self.data["current_track"] = cur
@@ -702,7 +704,10 @@ class HubState:
 
                 trk = self.current_track()
                 if not self.data["playing"] or not trk:
-                    self.data["stream_audio_ms"] = await self.belt.write_pcm(PCM_SILENCE_CHUNK)
+                    mixed = self.voiceover.mix(PCM_SILENCE_CHUNK)
+                    self.data["stream_audio_ms"] = await self.belt.write_pcm(mixed)
+                    if self.room.has_fft_subs:
+                        await self.room.send_fft(self.fft.analyze_pcm(mixed, self.data["stream_audio_ms"]))
                     try:
                         await asyncio.wait_for(self.event().wait(), timeout=0.2)
                     except asyncio.TimeoutError:
@@ -756,10 +761,11 @@ class HubState:
                             self.data["track_start_stream_ms"] = self.belt.belt_ms - start_ms
                             self._reset_clock(start_ms, playing=True)
                             await self.broadcast_heartbeat(start_ms)
-                        self.data["stream_audio_ms"] = await self.belt.write_pcm(pcm)
+                        mixed = self.voiceover.mix(pcm)
+                        self.data["stream_audio_ms"] = await self.belt.write_pcm(mixed)
                         pcm_bytes += len(pcm)
                         if self.room.has_fft_subs:
-                            await self.room.send_fft(self.fft.analyze_pcm(pcm, self.data["stream_audio_ms"]))
+                            await self.room.send_fft(self.fft.analyze_pcm(mixed, self.data["stream_audio_ms"]))
 
                         audio_ms = (pcm_bytes * 1000) / float(PCM_RATE_BPS)
                         if burst_ms and audio_ms >= burst_ms:

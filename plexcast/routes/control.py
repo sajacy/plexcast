@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 
 from plexcast.auth import AuthManager
 from plexcast.config import logger
+from plexcast.dj import normalize_voice_style, synthesize_dj_shoutout
 from plexcast.providers.plex import PlexClient
 from plexcast.streamer import HubState
 
@@ -72,12 +73,26 @@ def make_control_router(auth: AuthManager, hub: HubState, provider: PlexClient) 
     @router.post("/car/api/shoutout", dependencies=guard)
     async def api_shoutout(request: Request) -> JSONResponse:
         body = await request.json()
-        text = str(body.get("text", "")).strip()
-        sender = str(body.get("sender", "Remote")).strip() or "Remote"
+        text = str(body.get("text", "")).strip()[:180]
+        sender = (str(body.get("sender", "Remote")).strip() or "Remote")[:32]
         if not text:
             raise HTTPException(status_code=400, detail="Missing shoutout text")
-        await hub.broadcast_shoutout(text[:180], sender[:32])
-        return JSONResponse({"ok": True})
+        voice_style = normalize_voice_style(body.get("voice_style"))
+        voiced = False
+        voice_reason = "off" if voice_style == "off" else "no_listeners"
+        if voice_style != "off" and hub.belt.has_listeners:
+            pcm, voice_reason = await synthesize_dj_shoutout(
+                provider.http,
+                hub.cfg,
+                text=text,
+                sender=sender,
+                voice_style=voice_style,
+            )
+            if pcm:
+                hub.voiceover.enqueue(pcm)
+                voiced = True
+        await hub.broadcast_shoutout(text, sender)
+        return JSONResponse({"ok": True, "voiced": voiced, "voice_style": voice_style, "voice_reason": voice_reason})
 
     @router.post("/car/api/queue/remove", dependencies=guard)
     async def api_queue_remove(request: Request) -> JSONResponse:
