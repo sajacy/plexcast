@@ -23,6 +23,7 @@
   const rowStepX = new Float32Array(TERRAIN_ROWS);
   const rowYBase = new Float32Array(TERRAIN_ROWS);
   const rowAmp = new Float32Array(TERRAIN_ROWS);
+  const rowY = new Float32Array(TERRAIN_COLS);
   let geomW = 0;
   let geomH = 0;
   let terrainHead = 0;
@@ -72,16 +73,36 @@
       const stepX = rowStepX[r];
       const yBase = rowYBase[r];
       const amp = rowAmp[r];
+      const shoulderL = Math.max(0, leftX - stepX);
+      const shoulderR = Math.min(W, leftX + rowWidth[r] + stepX);
 
-      ctx.beginPath();
-      ctx.moveTo(leftX, yBase + 18);
       for (let c = 0; c < TERRAIN_COLS; c++) {
-        ctx.lineTo(leftX + c * stepX, yBase - terrainBuf[base + c] * taperLUT[c] * amp);
+        rowY[c] = yBase - terrainBuf[base + c] * taperLUT[c] * amp;
       }
-      ctx.lineTo(leftX + rowWidth[r], yBase + 18);
+
+      // Occlude background rows cleanly down to the viewport bottom without stroking the bottom edge
+      ctx.beginPath();
+      ctx.moveTo(0, H);
+      ctx.lineTo(0, yBase);
+      if (shoulderL > 0) ctx.lineTo(shoulderL, yBase);
+      for (let c = 0; c < TERRAIN_COLS; c++) {
+        ctx.lineTo(leftX + c * stepX, rowY[c]);
+      }
+      if (shoulderR < W) ctx.lineTo(shoulderR, yBase);
+      ctx.lineTo(W, yBase);
+      ctx.lineTo(W, H);
       ctx.closePath();
       ctx.fill();
 
+      // Stroke only the open edge-to-edge ridge line
+      ctx.beginPath();
+      ctx.moveTo(0, yBase);
+      if (shoulderL > 0) ctx.lineTo(shoulderL, yBase);
+      for (let c = 0; c < TERRAIN_COLS; c++) {
+        ctx.lineTo(leftX + c * stepX, rowY[c]);
+      }
+      if (shoulderR < W) ctx.lineTo(shoulderR, yBase);
+      ctx.lineTo(W, yBase);
       ctx.strokeStyle = terrainColors[r];
       ctx.stroke();
     }
