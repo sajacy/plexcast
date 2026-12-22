@@ -66,7 +66,7 @@ PlexCast splits audio delivery into five logical layers — three on the server 
 | **Hard Reset** | `bump_stream()` / `stream_gen` | **Stops and rebuilds the entire belt from `0.0s`**: kills both the decoder and the persistent AAC encoder, clears the fragment ring/header, bumps `stream_gen`, and closes existing HTTP listeners. Used when pausing/stopping or after idle timeout (`IDLE_GRACE_S = 5s`). |
 | **Soft Track Switch & Cut** | `switch_track()` / `track_gen` / `cut_stream_ms` | **Changes the song without stopping the belt**: kills *only* the Plex decoder, spawns the new song's decoder into the **same** live AAC encoder, keeps `stream_gen` unchanged, bumps `track_gen`, and records `cut_stream_ms` (the exact belt timestamp where the new song begins). On the client, that timestamp is the **cut** — `stream_sync.js` jumps `audio.currentTime` directly to `cut_stream_ms` once buffered, without pausing `<audio>`, so minimized Tesla tabs keep `MediaSession` audio focus. |
 | **Track Origin** | `track_start_stream_ms` | The belt timestamp that corresponds to `0:00` of the current song (`belt_ms - track_offset_ms`). Lets the UI turn the ever-growing belt clock into a song clock: `song_pos_ms = audio.currentTime * 1000 - track_start_stream_ms`. When you seek forward mid-song, this origin shifts backward — and can legitimately be **negative**. |
-| **Target Lead & Smoothness Cushion** | `TARGET_LEAD_MS` (`2000ms`) | A belt-wide pacing clock (`pace_t0`, `pace_origin_ms`) keeps `AudioBelt` `~2.0s` ahead of real-time across **all** tracks, refilling automatically after song swaps and soft cuts (with a safety clamp after long stalls so it never bursts more than `2.0s`). |
+| **Target Lead & Smoothness Cushion** | `TARGET_LEAD_MS` (`4000ms`) | A belt-wide pacing clock (`pace_t0`, `pace_origin_ms`) keeps `AudioBelt` `~4.0s` ahead of real-time across **all** tracks, refilling automatically after song swaps and soft cuts (with a safety clamp after long stalls so it never bursts more than `4.0s`). |
 | **Sliding Window & Eviction** | `SourceBuffer`, `KEEP_BEHIND_S` (`12s`) | Because the belt can run for hours, the browser keeps only recent history (`12s` behind `audio.currentTime`) and periodically deletes older audio (`sb.remove(0, evictTo)`) so memory stays flat. |
 
 ### How the Concepts Connect
@@ -162,7 +162,7 @@ PlexCast separates **control & metadata** (WebSocket JSON + REST) from **continu
 |                             (wheel next/prev/meta)              v                    |
 |                                                      [visualizers/engine.js]         |
 |                                                       - local Web Audio + delay ring |
-|                                                       - OR serverFft queue (maxlen=80|
+|                                                       - OR serverFft queue (maxlen=140|
 |                                                         bracketed by audio.currentTime|
 |                                                                 |                    |
 |                                                                 v                    |
@@ -243,7 +243,7 @@ Heartbeat payload ([streamer.py](../plexcast/streamer.py#L532-L549)) emitted eve
 | `AudioBelt` | `header` | `bytes` | Cached `ftyp + moov` init segment sent once to fresh joins (`since_ms < 0`). |
 | `AudioBelt` | `ring` | `deque[(tfdt_ms, frag)]` | `maxlen=40` (~20s of 500ms fragments) for seamless `?since_ms=` reconnects. |
 | `AudioBelt` | `subs` | `set[Queue[(int, bytes) \| None]]` | One `asyncio.Queue(maxsize=48)` per HTTP stream client. `None` = EOF sentinel. |
-| `AudioBelt` | `pace_t0` / `pace_origin_ms` | `None` / `0` | Belt-wide pacing anchor keeping `TARGET_LEAD_MS` (`2000ms`) ahead of real-time across tracks; cleared on `reset_nowait()`, `stop()`, and soft `switch_track()`. |
+| `AudioBelt` | `pace_t0` / `pace_origin_ms` | `None` / `0` | Belt-wide pacing anchor keeping `TARGET_LEAD_MS` (`4000ms`) ahead of real-time across tracks; cleared on `reset_nowait()`, `stop()`, and soft `switch_track()`. |
 | `AudioBelt` | `last_listener_at` | `0.0` | Monotonic timestamp of last active listener; keeps **both** decoder and encoder alive for `IDLE_GRACE_S` (`5.0s`) across brief reconnects. |
 | `AudioBelt` | `pcm_bytes` | `int` | Total PCM bytes written since encoder start. |
 | `AudioBelt` | `belt_ms` *(prop)* | `int` | `int((pcm_bytes * 1000) / 192000.0)` — monotonic belt clock. |
@@ -258,7 +258,7 @@ Heartbeat payload ([streamer.py](../plexcast/streamer.py#L532-L549)) emitted eve
 ```text
 Fresh join (since_ms < 0):
   [ ftyp ][ moov ]   [ moof(tfdt=20.0s) | mdat ] [ moof(tfdt=20.5s) | mdat ] ...
-  <--belt.header-->  <------------- last INITIAL_RING_FRAGS (4) ------------>  <-- live -->
+  <--belt.header-->  <------------- last INITIAL_RING_FRAGS (8) ------------>  <-- live -->
 
 In-place resume (since_ms = 52000, matching stream_gen):
   (skips belt.header) [ moof(tfdt>=51.95s) | mdat ] [ moof(tfdt=52.5s) | mdat ] ...
@@ -339,7 +339,7 @@ Music Gain
 **`engine.js` A/V Sync State ([engine.js](../static/js/visualizers/engine.js#L210-L320)):**
 - `getTotalDelayMs() = max(0, baseLatencyMs + outputLatencyMs + userOffsetMs)` (manual nudge `±300ms` persisted in `localStorage`).
 - **Local Web Audio path:** `localDelay` ring buffers (`60` bar slots ≈ 2.5s, lazy `48` wave slots ≈ 2.0s) delay analyser samples by `getTotalDelayMs()`. After `120` consecutive zero frames (~5s @ 24 FPS), automatically enables `serverFft`.
-- **Server FFT path (`?fft=1` or fallback):** `serverFft.frames` (`max 80` frames ≈ 4s). Each draw computes `targetMs = audio.currentTime * 1000 - getTotalDelayMs()`, linearly interpolates bars between bracketing frames `a <= targetMs <= b`, and snaps waveforms to the nearest frame (never crossfading, avoiding phase cancellation).
+- **Server FFT path (`?fft=1` or fallback):** `serverFft.frames` (`max 140` frames ≈ 7s). Each draw computes `targetMs = audio.currentTime * 1000 - getTotalDelayMs()`, linearly interpolates bars between bracketing frames `a <= targetMs <= b`, and snaps waveforms to the nearest frame (never crossfading, avoiding phase cancellation).
 
 ### 3.6 `SourceBuffer` Sliding Window & `planBufferAction()` Priority
 
@@ -366,7 +366,7 @@ Exact decision order in [`planBufferAction()`](../static/js/stream_sync.js#L51-L
 
 ## 4. UML-Style Sequence Diagrams
 
-### 4.1 Diagram A — Cold Start, Preroll Burst (`1800ms`) & First Join
+### 4.1 Diagram A — Cold Start, Target Lead Burst (`4000ms`) & First Join
 
 ```text
 User/Browser          player.js            stream_sync.js         media.py / HubState       AudioBelt / Decoder
@@ -382,9 +382,9 @@ User/Browser          player.js            stream_sync.js         media.py / Hub
      |                    |                      |-- GET /car/stream/live.mp4?g=1&t=.. ------------>|
      |                    |                      |  (no since_ms)         | belt.subs.add(q)        |
      |                    |                      |                        | event.set() ----------->| spawn dec + enc
-     |                    |                      |                        |                         | burst 2000ms lead
+     |                    |                      |                        |                         | burst 4000ms lead
      |                    |                      |                        |                         | anchor pace_t0
-     |                    |                      |<-- 200 audio/mp4: [ftyp+moov] + 4 frags ---------|
+     |                    |                      |<-- 200 audio/mp4: [ftyp+moov] + 8 frags ---------|
      |                    |                      | sb.appendBuffer(...)   |                         |
      |                    |                      | planBufferAction():    |                         |
      |                    |                      |   rule #1: seekTo=0.0  |                         |
@@ -447,7 +447,7 @@ stream_sync.js (pumpStream)            media.py (/car/stream/live.mp4)         A
   |       | onNewGen(1) -> curStreamGen = -1          |                            |   |
   |       | stopMse() -> start(gen=2)                 |                            |   |
   |       |-- GET live.mp4?g=2&t=... (no since_ms) -->|                            |   |
-  |       |<-- 200 OK: [new ftyp+moov] + 4 frags -----|                            |   |
+  |       |<-- 200 OK: [new ftyp+moov] + 8 frags -----|                            |   |
   +=======|===========================================|============================|===+
 ```
 
@@ -463,7 +463,7 @@ AudioBelt / FftAnalyzer            ClientHub (WS)            engine.js (serverFf
           |   slice 1 -> ts=21960ms      |                            |                           |
           |-- send_fft([564B, 564B]) --->|-- WS binary x2 ----------->|                           |
           |                              |                            | pushFrame(beltMs,bars,L,R)|
-          |                              |                            | frames (max 80 = ~4s)     |
+          |                              |                            | frames (max 140 = ~7s)    |
           |                              |                            |                           |
           |                              |                            |<-- rAF tick (41.67ms) ----|
           |                              |                            | targetMs =                |
@@ -678,8 +678,8 @@ Step 3 — Client recovers cleanly:
 | `PCM_RATE_BPS` | `192000` B/s | [streamer.py](../plexcast/streamer.py#L27) | `48000 Hz × 2 ch × 2 B (s16le)`. |
 | `PCM_CHUNK_BYTES` | `19200` B | [streamer.py](../plexcast/streamer.py#L28) | `100ms` decode/mix/FFT slice. |
 | `BELT_RING_MAX_FRAGS` | `40` | [streamer.py](../plexcast/streamer.py#L33) | ~20s reconnect replay window (`500ms` frags). |
-| `INITIAL_RING_FRAGS` | `4` | [streamer.py](../plexcast/streamer.py#L34) | ~2s initial burst for fresh joins. |
-| `TARGET_LEAD_MS` | `2000` ms | [streamer.py](../plexcast/streamer.py#L35) | Self-healing belt-wide lead across tracks and soft cuts. |
+| `INITIAL_RING_FRAGS` | `8` | [streamer.py](../plexcast/streamer.py#L35) | ~4s initial burst for fresh joins. |
+| `TARGET_LEAD_MS` | `4000` ms | [streamer.py](../plexcast/streamer.py#L36) | Self-healing belt-wide lead across tracks and soft cuts. |
 | `HEARTBEAT_INTERVAL_S` | `7.5` s | [streamer.py](../plexcast/streamer.py#L36) | Belt-clock sync heartbeat interval. |
 | `IDLE_GRACE_S` | `5.0` s | [streamer.py](../plexcast/streamer.py#L37) | Encoder **and** decoder keep-alive after last listener leaves. |
 | `DUCK_GAIN` / `VOICE_GAIN` | `0.20` / `1.25` | [dj.py](../plexcast/dj.py#L32-L33) | Music duck (~-14 dB) and DJ boost during voiceover. |
