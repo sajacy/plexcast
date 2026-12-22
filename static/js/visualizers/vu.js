@@ -72,7 +72,7 @@
 
       c.fillStyle = '#00d4ff';
       c.font = '800 15px Inter, system-ui, sans-serif';
-      c.fillText('VU · ' + labels[m], cx, gy + gh * 0.42);
+      c.fillText('VU · ' + labels[m], cx, cy - r * 0.42);
     }
     vuDialCanvas = off;
   }

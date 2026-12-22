@@ -35,7 +35,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(_app: FastAPI):
         await provider.start()
         hub.start()
-        logger.info("Started PlexCast (Plex=%s section=%s, Opus=%s)", cfg.plex_url, cfg.plex_section, cfg.stream_bitrate)
+        logger.info("Started PlexCast (Plex=%s section=%s, AAC=%s)", cfg.plex_url, cfg.plex_section, cfg.stream_bitrate)
         try:
             yield
         finally:

@@ -24,6 +24,7 @@ let pairTimer = null;
 let curState = {};
 let activeTab = 'now';
 let curStreamGen = -1;
+let curTrackGen = -1;
 let historyOldestFirst = false;
 let showRemaining = false;
 let stateBaseOffsetMs = 0;
@@ -140,11 +141,11 @@ const getCurrentDurationMs = () => {
 };
 
 const liveStream = window.PlexCastStreamSync.createLiveStream(audio, {
-  urlFor: (gen) => `/car/stream/live.webm${tokQ}${tokQ ? '&' : '?'}g=${gen}&t=${Date.now()}`,
+  urlFor: (gen, sinceMs) => `/car/stream/live.mp4${tokQ}${tokQ ? '&' : '?'}g=${gen}${sinceMs >= 0 ? '&since_ms=' + sinceMs : ''}&t=${Date.now()}`,
   onReport: (event, message, code) => wsSend({type: 'player_error', event, code, message, gen: curStreamGen}),
-  onReconnect: () => { if (curState.playing && activeTrack()) { curStreamGen = -1; syncAudioStream(activeTrack(), true); } },
+  onNewGen: () => { if (curState.playing && activeTrack()) { curStreamGen = -1; syncAudioStream(activeTrack(), true); } },
   onAutoplayBlocked: () => showToast('Tap Play once to enable audio in this tab'),
-  onUnsupported: () => showToast('Browser does not support WebM/Opus MSE playback'),
+  onUnsupported: () => showToast('Browser does not support fMP4/AAC MSE playback'),
   onPlayState: () => syncPlayButton(),
   getAudioCtxState: () => (typeof audioCtx !== 'undefined' && audioCtx ? audioCtx.state : 'none'),
 });
@@ -364,14 +365,27 @@ function syncAudioStream(track, shouldPlay) {
   npArt.src = track.thumb || FALLBACK_ART;
 
   const gen = Number(curState.stream_gen || 0);
+  const tgen = Number(curState.track_gen || 0);
+  const cutMs = curState.cut_stream_ms;
   if (!shouldPlay) {
     liveStream.stop();
+    curStreamGen = -1;
+    curTrackGen = -1;
     return syncPlayButton();
   }
-  if (gen !== curStreamGen || !audio.src || audio.paused) {
+  if (gen !== curStreamGen || !liveStream.isMseActive()) {
     curStreamGen = gen;
+    curTrackGen = tgen;
     streamHasStarted = false;
     liveStream.start(gen);
+  } else {
+    if (tgen !== curTrackGen) {
+      curTrackGen = tgen;
+      if (cutMs != null && Number.isFinite(Number(cutMs))) {
+        liveStream.seekToCut(Number(cutMs));
+      }
+    }
+    if (audio.paused) liveStream.resume();
   }
   syncPlayButton();
 }
@@ -433,7 +447,10 @@ function togglePlay() {
   if (wantPlay) {
     ensureAudioAnalyser();
     const trk = activeTrack();
-    if (trk) { curStreamGen = -1; syncAudioStream(trk, true); }
+    if (trk) {
+      if (!liveStream.isMseActive()) curStreamGen = -1;
+      syncAudioStream(trk, true);
+    }
   } else {
     audio.pause();
   }

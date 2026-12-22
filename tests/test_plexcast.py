@@ -46,7 +46,7 @@ class _StubProvider:
 
 
 class _FakeStdout:
-    """Minimal async stream reader for testing _read_webm_clusters framing."""
+    """Minimal async stream reader for testing _read_stream_fragments framing."""
 
     def __init__(self, chunks: list[bytes]) -> None:
         self._chunks = list(chunks)
@@ -300,7 +300,7 @@ class HubStateTests(unittest.IsolatedAsyncioTestCase):
             async def send_text(self, payload: str) -> None:
                 sent.append(payload)
 
-        hub.ws_clients.add(_DummyWS())  # type: ignore[arg-type]
+        hub.room.clients.add(_DummyWS())  # type: ignore[arg-type]
         await hub.broadcast_shoutout("Coffee stop at exit 42?", "Car 1")
 
         self.assertEqual(len(sent), 1)
@@ -424,86 +424,137 @@ class HubStateTests(unittest.IsolatedAsyncioTestCase):
         hub = self._hub()
         q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=4)
         q.put_nowait(b"old-audio")
-        hub.stream_subs.add(q)
+        hub.belt.subs.add(q)
         hub.bump_stream()
-        self.assertEqual(len(hub.stream_subs), 0)
-        self.assertEqual(q.get_nowait(), b"")
+        self.assertEqual(len(hub.belt.subs), 0)
+        self.assertIsNone(q.get_nowait())
 
-    async def test_read_webm_clusters_splits_init_segment_and_clusters(self) -> None:
-        from plexcast.streamer import WEBM_CLUSTER_ID
+    @staticmethod
+    def _mp4_box(typ: bytes, payload: bytes) -> bytes:
+        import struct
 
+        return struct.pack(">I4s", 8 + len(payload), typ) + payload
+
+    async def test_read_fmp4_fragments_splits_init_segment_and_fragments(self) -> None:
         hub = self._hub()
-        q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=8)
-        hub.stream_subs.add(q)
+        q: asyncio.Queue[tuple[int, bytes] | None] = asyncio.Queue(maxsize=8)
+        hub.belt.subs.add(q)
 
-        init_seg = b"\x1a\x45\xdf\xa3_ebml_tracks_header"
-        c1 = WEBM_CLUSTER_ID + b"_cluster_one"
-        c2 = WEBM_CLUSTER_ID + b"_cluster_two"
+        ftyp = self._mp4_box(b"ftyp", b"isom\x00\x00\x02\x00")
+        moov = self._mp4_box(b"moov", b"track_init_data")
+        init_seg = ftyp + moov
+        tfdt1 = self._mp4_box(b"tfdt", b"\x00\x00\x00\x00\x00\x00\xbb\x80")  # 48000 ticks = 1000ms
+        tfdt2 = self._mp4_box(b"tfdt", b"\x00\x00\x00\x00\x00\x01\x77\x00")  # 96000 ticks = 2000ms
+        f1 = self._mp4_box(b"moof", self._mp4_box(b"traf", tfdt1)) + self._mp4_box(b"mdat", b"audio_payload_one")
+        f2 = self._mp4_box(b"moof", self._mp4_box(b"traf", tfdt2)) + self._mp4_box(b"mdat", b"audio_payload_two")
         fake_enc = SimpleNamespace(
-            stdout=_FakeStdout([init_seg + c1[:6], c1[6:] + c2 + WEBM_CLUSTER_ID])
+            stdout=_FakeStdout([init_seg + f1[:10], f1[10:] + f2]),
+            returncode=0,
         )
-        hub.encoder_proc = fake_enc  # type: ignore[assignment]
+        hub.belt.enc = fake_enc  # type: ignore[assignment]
 
-        await hub._read_webm_clusters(fake_enc)  # type: ignore[arg-type]
+        await hub.belt.read_fragments(fake_enc)  # type: ignore[arg-type]
 
-        self.assertEqual(hub.webm_header, init_seg)
-        self.assertEqual(q.get_nowait(), c1)
-        self.assertEqual(q.get_nowait(), c2)
+        self.assertEqual(hub.belt.header, init_seg)
+        self.assertEqual(q.get_nowait(), (1000, f1))
+        self.assertEqual(q.get_nowait(), (2000, f2))
+        self.assertEqual(list(hub.belt.ring), [(1000, f1), (2000, f2)])
         self.assertTrue(q.empty())
 
-    async def test_read_webm_clusters_ignores_superseded_encoder(self) -> None:
-        from plexcast.streamer import WEBM_CLUSTER_ID
+        # stop() must clear stale ring & header so resume never mixes old timestamps with 0.0s
+        await hub.belt.stop()
+        self.assertEqual(hub.belt.header, b"")
+        self.assertEqual(len(hub.belt.ring), 0)
 
+    async def test_read_fmp4_fragments_ignores_superseded_encoder(self) -> None:
         hub = self._hub()
-        q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=8)
-        hub.stream_subs.add(q)
+        q: asyncio.Queue[tuple[int, bytes] | None] = asyncio.Queue(maxsize=8)
+        hub.belt.subs.add(q)
 
-        stale_enc = SimpleNamespace(
-            stdout=_FakeStdout([b"\x1a\x45\xdf\xa3hdr" + WEBM_CLUSTER_ID + b"c1" + WEBM_CLUSTER_ID])
-        )
-        hub.encoder_proc = SimpleNamespace(stdout=None)  # type: ignore[assignment]
+        init_seg = self._mp4_box(b"ftyp", b"isom") + self._mp4_box(b"moov", b"hdr")
+        f1 = self._mp4_box(b"moof", b"mf1") + self._mp4_box(b"mdat", b"d1")
+        stale_enc = SimpleNamespace(stdout=_FakeStdout([init_seg + f1]))
+        hub.belt.enc = SimpleNamespace(stdout=None)  # type: ignore[assignment]
 
-        await hub._read_webm_clusters(stale_enc)  # type: ignore[arg-type]
+        await hub.belt.read_fragments(stale_enc)  # type: ignore[arg-type]
 
-        self.assertEqual(hub.webm_header, b"")
+        self.assertEqual(hub.belt.header, b"")
         self.assertTrue(q.empty())
 
-    async def test_read_webm_clusters_handles_split_marker_and_garbage_cap(self) -> None:
-        from plexcast.streamer import WEBM_CLUSTER_ID
-
+    async def test_read_fmp4_fragments_handles_split_box_and_garbage_cap(self) -> None:
         hub = self._hub()
-        q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=8)
-        hub.stream_subs.add(q)
+        q: asyncio.Queue[tuple[int, bytes] | None] = asyncio.Queue(maxsize=8)
+        hub.belt.subs.add(q)
 
-        # Split the 4-byte EBML Cluster ID right down the middle across two reads
-        init_seg = b"\x1a\x45\xdf\xa3_init"
-        fake_enc = SimpleNamespace(
-            stdout=_FakeStdout([init_seg + WEBM_CLUSTER_ID[:2], WEBM_CLUSTER_ID[2:] + b"payload" + WEBM_CLUSTER_ID])
-        )
-        hub.encoder_proc = fake_enc  # type: ignore[assignment]
-        await hub._read_webm_clusters(fake_enc)  # type: ignore[arg-type]
-        self.assertEqual(hub.webm_header, init_seg)
-        self.assertEqual(q.get_nowait(), WEBM_CLUSTER_ID + b"payload")
+        # Split an 8-byte ISO BMFF box header right across two reads
+        init_seg = self._mp4_box(b"ftyp", b"isom") + self._mp4_box(b"moov", b"init")
+        f1 = self._mp4_box(b"moof", b"meta") + self._mp4_box(b"mdat", b"payload")
+        fake_enc = SimpleNamespace(stdout=_FakeStdout([init_seg + f1[:4], f1[4:]]))
+        hub.belt.enc = fake_enc  # type: ignore[assignment]
+        await hub.belt.read_fragments(fake_enc)  # type: ignore[arg-type]
+        self.assertEqual(hub.belt.header, init_seg)
+        self.assertEqual(q.get_nowait(), (0, f1))
 
-        # Garbage >256KB with no Cluster ID aborts cleanly instead of growing memory unbounded
+        # Corrupt huge box size aborts cleanly
         hub2 = self._hub()
         bad_enc = SimpleNamespace(stdout=_FakeStdout([b"X" * 150_000, b"Y" * 150_000]))
-        hub2.encoder_proc = bad_enc  # type: ignore[assignment]
-        await hub2._read_webm_clusters(bad_enc)  # type: ignore[arg-type]
-        self.assertEqual(hub2.webm_header, b"")
+        hub2.belt.enc = bad_enc  # type: ignore[assignment]
+        await hub2.belt.read_fragments(bad_enc)  # type: ignore[arg-type]
+        self.assertEqual(hub2.belt.header, b"")
+
+        # Valid 'free' boxes exceeding 256KB without moov abort cleanly
+        hub3 = self._hub()
+        huge_free = self._mp4_box(b"free", b"0" * 150_000)
+        bad_enc2 = SimpleNamespace(stdout=_FakeStdout([huge_free, huge_free]))
+        hub3.belt.enc = bad_enc2  # type: ignore[assignment]
+        await hub3.belt.read_fragments(bad_enc2)  # type: ignore[arg-type]
+        self.assertEqual(hub3.belt.header, b"")
+
+    async def test_switch_track_keeps_stream_gen_and_sets_cut_stream_ms(self) -> None:
+        hub = self._hub()
+        t1 = {"track_id": "1", "title": "One", "duration_ms": 180000}
+        t2 = {"track_id": "2", "title": "Two", "duration_ms": 180000}
+        await hub.set_queue([t1, t2], bump=False)
+        q: asyncio.Queue[tuple[int, bytes] | None] = asyncio.Queue(maxsize=4)
+        hub.belt.subs.add(q)
+        hub.belt.enc = SimpleNamespace(returncode=None, kill=lambda: None)  # type: ignore[assignment]
+        hub.belt.pcm_bytes = 192000 * 10  # 10s
+        gen_before = hub.data["stream_gen"]
+        tgen_before = hub.data["track_gen"]
+
+        await hub.apply_control("next")
+        self.assertEqual(hub.data["stream_gen"], gen_before)
+        self.assertEqual(hub.data["track_gen"], tgen_before + 1)
+        self.assertEqual(hub.data["cut_stream_ms"], 10000)
+        self.assertIn(q, hub.belt.subs)
+
+        await hub.apply_control("seek", position_ms=30000)
+        self.assertEqual(hub.data["stream_gen"], gen_before)
+        self.assertEqual(hub.data["track_gen"], tgen_before + 2)
+        self.assertEqual(hub.data["cut_stream_ms"], 10000)
+        self.assertEqual(hub.data["track_start_stream_ms"], -20000)
+
+        await hub.apply_control("prev")
+        self.assertEqual(hub.data["stream_gen"], gen_before)
+        self.assertEqual(hub.data["track_gen"], tgen_before + 3)
+
+        hub.data["queue"].append({"track_id": "3", "title": "Three", "duration_ms": 180000})
+        await hub.apply_control("queue_pick", index=0)
+        self.assertEqual(hub.data["stream_gen"], gen_before)
+        self.assertEqual(hub.data["track_gen"], tgen_before + 4)
 
     async def test_bump_stream_resets_monotonic_clock_and_closes_subs(self) -> None:
         hub = self._hub()
-        q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=4)
-        q.put_nowait(b"stale-cluster")
-        hub.stream_subs.add(q)
+        q: asyncio.Queue[tuple[int, bytes] | None] = asyncio.Queue(maxsize=4)
+        q.put_nowait((0, b"stale-fragment"))
+        hub.belt.subs.add(q)
         hub.data["stream_audio_ms"] = 99000
         hub.data["track_offset_ms"] = 15000
 
         hub.bump_stream()
 
-        self.assertEqual(len(hub.stream_subs), 0)
-        self.assertEqual(q.get_nowait(), b"")
+        self.assertEqual(len(hub.belt.subs), 0)
+        self.assertIsNone(q.get_nowait())
         self.assertEqual(hub.data["stream_audio_ms"], 0)
         self.assertEqual(hub.data["track_start_stream_ms"], -15000)
 
@@ -515,7 +566,7 @@ class HubStateTests(unittest.IsolatedAsyncioTestCase):
             async def send_text(self, payload: str) -> None:
                 sent.append(payload)
 
-        hub.ws_clients.add(_DummyWS())  # type: ignore[arg-type]
+        hub.room.clients.add(_DummyWS())  # type: ignore[arg-type]
         hub.data["current_track"] = {"track_id": "42", "title": "Song", "duration_ms": 200000}
         hub.data["playing"] = True
         hub.data["stream_gen"] = 3
@@ -532,7 +583,7 @@ class HubStateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(hb["track_start_stream_ms"], 19950000)
         self.assertEqual(hb["position_ms"], 51000)
 
-    def test_stream_sync_js_latency_eviction_and_monotonic_math(self) -> None:
+    def test_stream_sync_js_smooth_policy_and_monotonic_math(self) -> None:
         if not shutil.which("node"):
             self.skipTest("Node.js not available")
         sync_js = STATIC_DIR / "js" / "stream_sync.js"
@@ -543,51 +594,43 @@ const assert = require('assert');
 const sandbox = { window: {}, Number, Math };
 vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), sandbox, { filename: 'stream_sync.js' });
 const S = sandbox.window.PlexCastStreamSync;
-assert.ok(S && typeof S.computeMseControl === 'function');
+assert.ok(S && typeof S.planBufferAction === 'function');
+assert.strictEqual(S.CATCHUP_RATE, undefined, 'No playbackRate catch-up should exist');
+assert.strictEqual(S.MAX_LATENCY_S, undefined, 'No skip-forward ceiling should exist');
 
-// 1. Late joiner seeks to bufferedStart on first cluster
-let r = S.computeMseControl({ currentTime: 0, bufferedStart: 120, bufferedEnd: 122, playbackRate: 1.0, joined: false });
+// 1. Late joiner steps onto belt once
+let r = S.planBufferAction({ currentTime: 0, ranges: [[120, 122]], joined: false });
 assert.strictEqual(r.seekTo, 120);
 assert.strictEqual(r.joined, true);
 
-// 2. Soft catch-up when lag exceeds CATCHUP_START_S, with hysteresis
-r = S.computeMseControl({ currentTime: 100, bufferedStart: 95, bufferedEnd: 103.0, playbackRate: 1.0, joined: true });
+// 2. Large buffer cushion (15s ahead) is kept untouched — never skips ahead
+r = S.planBufferAction({ currentTime: 100, ranges: [[95, 115]], joined: true });
 assert.strictEqual(r.seekTo, null);
-assert.strictEqual(r.playbackRate, S.CATCHUP_RATE);
-// Hysteresis: still catching up at 2.3s lag
-r = S.computeMseControl({ currentTime: 100.7, bufferedStart: 95, bufferedEnd: 103.0, playbackRate: S.CATCHUP_RATE, joined: true });
-assert.strictEqual(r.playbackRate, S.CATCHUP_RATE);
-// Returns to 1.0 once below CATCHUP_STOP_S
-r = S.computeMseControl({ currentTime: 101.0, bufferedStart: 95, bufferedEnd: 103.0, playbackRate: S.CATCHUP_RATE, joined: true });
-assert.strictEqual(r.playbackRate, 1.0);
+assert.strictEqual(r.cutApplied, false);
 
-// 3. Hard ceiling snap when lag exceeds MAX_LATENCY_S
-r = S.computeMseControl({ currentTime: 100, bufferedStart: 95, bufferedEnd: 106.0, playbackRate: 1.03, joined: true });
-assert.strictEqual(r.seekTo, 104.0);
-assert.strictEqual(r.playbackRate, 1.0);
+// 3. Explicit track cut jumps once buffered, ignores while unbuffered
+r = S.planBufferAction({ currentTime: 100, ranges: [[95, 105]], joined: true, pendingCutS: 108 });
+assert.strictEqual(r.seekTo, null);
+assert.strictEqual(r.cutApplied, false);
+r = S.planBufferAction({ currentTime: 100, ranges: [[95, 110]], joined: true, pendingCutS: 108 });
+assert.strictEqual(r.seekTo, 108);
+assert.strictEqual(r.cutApplied, true);
 
-// 4. Sliding-window eviction keeps memory bounded AND respects cooldown to avoid starving appendBuffer
-r = S.computeMseControl({ currentTime: 40, bufferedStart: 0, bufferedEnd: 42, playbackRate: 1.0, joined: true });
-assert.strictEqual(r.evictEnd, 28);
-r = S.computeMseControl({ currentTime: 40.5, bufferedStart: 23.5, bufferedEnd: 42.5, playbackRate: 1.0, joined: true, lastEvictAtS: 40 });
-assert.strictEqual(r.evictEnd, null);
+// 4. Sliding-window eviction respects cooldown
+r = S.planBufferAction({ currentTime: 40, ranges: [[0, 42]], joined: true });
+assert.strictEqual(r.evictTo, 28);
+r = S.planBufferAction({ currentTime: 40.5, ranges: [[23.5, 42.5]], joined: true, lastEvictAtS: 40 });
+assert.strictEqual(r.evictTo, null);
 
-// 4b. Disjoint MSE buffered range gap jump prevents silent stall
-r = S.computeMseControl({
-  currentTime: 39.95, bufferedStart: 0, bufferedEnd: 42.0, playbackRate: 1.0, joined: true,
-  bufferedRanges: [[0, 40.0], [40.2, 42.0]],
-});
+// 5. Disjoint gap jump prevents silent stall
+r = S.planBufferAction({ currentTime: 39.95, ranges: [[0, 40.0], [40.2, 42.0]], joined: true });
 assert.strictEqual(r.seekTo, 40.2);
 
-// 4c. Stranded playhead behind bufferedStart (e.g. post-eviction) snaps onto belt immediately
-r = S.computeMseControl({
-  currentTime: 40.0, playbackRate: 1.03, joined: true,
-  bufferedRanges: [[41.2, 43.0]],
-});
+// 6. Stranded behind window snaps onto belt
+r = S.planBufferAction({ currentTime: 40.0, ranges: [[41.2, 43.0]], joined: true });
 assert.strictEqual(r.seekTo, 41.2);
-assert.strictEqual(r.playbackRate, 1.0);
 
-// 5. Monotonic track position after 100 songs (20000s) + pre-roll clamp to 0
+// 7. Monotonic track position + pre-roll clamp to 0
 assert.strictEqual(
   S.computeMonotonicTrackPosMs({
     mseJoined: true, streamHasStarted: true,
@@ -596,7 +639,6 @@ assert.strictEqual(
   }),
   50000
 );
-// During pre-roll before track audio reaches speakers -> stays clamped at 0
 assert.strictEqual(
   S.computeMonotonicTrackPosMs({
     mseJoined: true, streamHasStarted: true,
@@ -610,7 +652,7 @@ assert.strictEqual(
         self.assertEqual(res.returncode, 0, f"stream_sync.js test failed:\n{res.stderr}")
 
     def test_live_stream_network_chaos_simulations(self) -> None:
-        """Pressure-test createLiveStream() under slow cellular, dead QUIC stalls, gaps, QuotaExceeded, and races."""
+        """Pressure-test createLiveStream() for in-place ?since_ms= resume, soft cuts, 409, Quota, and backpressure."""
         if not shutil.which("node"):
             self.skipTest("Node.js not available")
         sync_js = STATIC_DIR / "js" / "stream_sync.js"
@@ -624,14 +666,17 @@ function makeHarness(fetchImpl, opts = {}) {
   const timers = [];
   let nextTid = 1;
   const reports = [];
-  let reconnects = 0;
+  const fetchCalls = [];
+  let newGens = 0;
   let revoked = 0;
+  let pauses = 0;
+  let msCount = 0;
   const listeners = Object.create(null);
 
   const audio = {
-    src: '', paused: true, ended: false, readyState: 0, currentTime: 0, playbackRate: 1.0, error: null,
+    src: '', paused: true, ended: false, readyState: 0, currentTime: 0, error: null,
     buffered: { length: 0, start: () => 0, end: () => 0 },
-    pause() { this.paused = true; },
+    pause() { this.paused = true; pauses++; },
     removeAttribute(k) { if (k === 'src') this.src = ''; },
     play() { this.paused = false; return Promise.resolve(); },
     addEventListener(ev, fn) { (listeners[ev] ||= []).push(fn); },
@@ -666,15 +711,14 @@ function makeHarness(fetchImpl, opts = {}) {
     }
     remove(s, e) {
       this.removed.push([s, e]);
-      if (opts.onRemove) opts.onRemove(this, s, e);
       this.updating = true;
       queueMicrotask(() => { this.updating = false; this.emit('updateend'); });
     }
   }
 
   class FakeMediaSource {
-    constructor() { this.readyState = 'closed'; this._ev = Object.create(null); lastMS = this; }
-    static isTypeSupported(m) { return m === 'audio/webm; codecs="opus"'; }
+    constructor() { msCount++; this.readyState = 'closed'; this._ev = Object.create(null); lastMS = this; }
+    static isTypeSupported(m) { return m === 'audio/mp4; codecs="mp4a.40.2"'; }
     addEventListener(ev, fn) { (this._ev[ev] ||= []).push(fn); }
     addSourceBuffer() { return new FakeSourceBuffer(); }
     endOfStream() { this.readyState = 'ended'; }
@@ -686,23 +730,24 @@ function makeHarness(fetchImpl, opts = {}) {
     Date: { now: () => fakeNow },
     MediaSource: FakeMediaSource,
     URL: { createObjectURL: () => 'blob:fake', revokeObjectURL: () => { revoked++; } },
-    fetch: fetchImpl,
+    fetch: (url, init) => { fetchCalls.push(url); return fetchImpl(url, init, fetchCalls.length); },
     setTimeout: (fn, ms) => { const id = nextTid++; timers.push({ id, at: fakeNow + ms, fn, cleared: false }); return id; },
     clearTimeout: (id) => { const t = timers.find(x => x.id === id); if (t) t.cleared = true; },
   };
   vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), sandbox, { filename: 'stream_sync.js' });
   const S = sandbox.window.PlexCastStreamSync;
   const live = S.createLiveStream(audio, {
-    urlFor: (g) => `/car/stream/live.webm?g=${g}`,
+    urlFor: (g, sinceMs) => `/car/stream/live.mp4?g=${g}${sinceMs >= 0 ? '&since_ms=' + sinceMs : ''}`,
     onReport: (ev, msg) => reports.push({ ev, msg }),
-    onReconnect: () => { reconnects++; },
+    onNewGen: () => { newGens++; },
   });
   live.bindAudioEvents(() => true);
 
   return {
-    S, live, audio, reports,
+    S, live, audio, reports, fetchCalls,
     getSB: () => lastSB, getMS: () => lastMS,
-    getReconnects: () => reconnects, getRevoked: () => revoked,
+    getNewGens: () => newGens, getRevoked: () => revoked,
+    getPauses: () => pauses, getMsCount: () => msCount,
     advance(ms) {
       fakeNow += ms;
       for (const t of timers.filter(x => !x.cleared && x.at <= fakeNow)) { t.cleared = true; t.fn(); }
@@ -713,62 +758,82 @@ function makeHarness(fetchImpl, opts = {}) {
 const flush = () => new Promise(r => setImmediate(r));
 
 (async () => {
-  // Scenario 1: Slow cellular startup (8s OK, 12.5s triggers mse_connect_timeout)
+  // Scenario 1: In-place network drop retries with ?since_ms= without pausing <audio> or recreating MediaSource
   {
-    const h = makeHarness(() => new Promise(() => {})); // fetch hangs forever
-    h.live.start(1);
-    h.getMS().open();
-    h.advance(8000); h.live.tick(true);
-    assert.strictEqual(h.getReconnects(), 0, '8s slow cellular must not abort before CONNECT_TIMEOUT_MS');
-    h.advance(4500); h.live.tick(true);
-    assert.strictEqual(h.getReconnects(), 1, '12.5s hung connect must trigger reconnect');
-    assert.strictEqual(h.reports[0].ev, 'mse_connect_timeout');
-    h.live.stop();
-    assert.strictEqual(h.getRevoked(), 1, 'stop() must revoke blob URL');
-  }
+    let attempt = 0;
+    const h = makeHarness(async () => {
+      attempt++;
+      if (attempt === 1) {
+        let sent = false;
+        return {
+          ok: true, status: 200,
+          body: { getReader: () => ({ read: async () => (!sent ? ((sent = true), { done: false, value: new Uint8Array([1]) }) : (() => { throw new Error('network error'); })()) }) },
+        };
+      }
+      return {
+        ok: true, status: 200,
+        body: { getReader: () => ({ read: () => new Promise(() => {}) }) },
+      };
+    }, { onAppend: (sb) => { sb._ranges = [[10, 15.5]]; } });
 
-  // Scenario 2: Dead QUIC freeze mid-playback (4.5s stall watchdog) + silent gap jump in tick()
-  {
-    let pushChunk;
-    const h = makeHarness(async () => ({
-      ok: true,
-      headers: { get: () => '0' },
-      body: { getReader: () => ({ read: () => new Promise(res => { pushChunk = res; }) }) },
-    }), {
-      onAppend: (sb) => { sb._ranges = [[0, 40.0], [40.25, 42.0]]; },
-    });
-    h.live.start(1);
+    h.live.start(7);
+    const pausesAfterStart = h.getPauses();
     h.getMS().open();
-    await flush();
-    pushChunk({ done: false, value: new Uint8Array([1, 2, 3]) });
-    await flush(); await flush();
+    await flush(); await flush(); await flush();
+    assert.strictEqual(h.fetchCalls[0], '/car/stream/live.mp4?g=7');
     assert.strictEqual(h.live.diag().mseJoined, true);
 
-    // Move playhead to silent gap boundary [40.0 .. 40.25] with zero new chunks arriving
-    h.audio.currentTime = 39.95;
-    h.live.tick(true);
-    assert.strictEqual(h.audio.currentTime, 40.25, 'tick() must leap over disjoint gap immediately');
-    assert.strictEqual(h.getReconnects(), 0);
+    h.advance(450);
+    await flush(); await flush();
+    assert.strictEqual(h.fetchCalls[1], '/car/stream/live.mp4?g=7&since_ms=15500');
+    assert.strictEqual(h.getPauses(), pausesAfterStart, 'In-place retry must NEVER pause <audio>');
+    assert.strictEqual(h.getMsCount(), 1, 'In-place retry must reuse the same MediaSource');
+    assert.strictEqual(h.getNewGens(), 0);
+    h.live.stop();
+    assert.strictEqual(h.getRevoked(), 1);
+  }
 
-    // Now freeze currentTime for 4.6s -> watchdog must fire
-    h.live.tick(true);
-    h.advance(4600);
-    h.live.tick(true);
-    assert.strictEqual(h.getReconnects(), 1, '4.5s mid-stream freeze must fire mse_stall_watchdog');
-    assert.strictEqual(h.reports[0].ev, 'mse_stall_watchdog');
+  // Scenario 2: Soft seekToCut() seeks inside live SourceBuffer without pausing or recreating MediaSource
+  {
+    const h = makeHarness(async () => ({
+      ok: true, status: 200,
+      body: { getReader: () => ({ read: () => new Promise(() => {}) }) },
+    }), { onAppend: (sb) => { sb._ranges = [[10, 20]]; } });
+    h.live.start(3);
+    const pausesAfterStart = h.getPauses();
+    h.getMS().open();
+    await flush();
+    h.getSB()._ranges = [[10, 20]];
+    h.audio.currentTime = 11;
+    h.getSB().emit('updateend'); // first fragment appended -> joins belt
+    assert.strictEqual(h.live.diag().mseJoined, true);
+    h.live.seekToCut(16500);
+    assert.strictEqual(h.audio.currentTime, 16.5);
+    assert.strictEqual(h.getPauses(), pausesAfterStart);
+    assert.strictEqual(h.getMsCount(), 1);
     h.live.stop();
   }
 
-  // Scenario 3: Persistent QuotaExceededError hits retry cap and triggers clean MSE reconnect
+  // Scenario 3: HTTP 409 triggers onNewGen()
+  {
+    const h = makeHarness(async () => ({ ok: false, status: 409, body: null }));
+    h.live.start(2);
+    h.getMS().open();
+    await flush(); await flush();
+    assert.strictEqual(h.getNewGens(), 1);
+    assert.ok(h.reports.some(r => r.ev === 'mse_gen_mismatch'));
+    h.live.stop();
+  }
+
+  // Scenario 4: Persistent QuotaExceededError evicts from 0 and calls onNewGen after retries
   {
     let reads = 0;
     const h = makeHarness(async () => ({
-      ok: true,
-      headers: { get: () => '0' },
+      ok: true, status: 200,
       body: { getReader: () => ({ read: async () => (reads++ === 0 ? { done: false, value: new Uint8Array([9]) } : new Promise(() => {})) }) },
     }), {
       onAppend: (sb) => {
-        sb._ranges = [[0, 30]];
+        sb._ranges = [[10, 30]];
         const err = new Error('quota full'); err.name = 'QuotaExceededError'; throw err;
       },
     });
@@ -776,36 +841,23 @@ const flush = () => new Promise(r => setImmediate(r));
     h.getMS().open();
     h.audio.currentTime = 20;
     await flush(); await flush(); await flush(); await flush();
-    h.advance(500);
-    assert.strictEqual(h.getReconnects(), 1, 'Must schedule clean reconnect after MAX_QUOTA_RETRIES');
+    assert.strictEqual(h.getSB().removed[0][0], 0, 'Eviction must start from 0 to clear orphan frames');
+    assert.strictEqual(h.getNewGens(), 1);
     assert.ok(h.reports.some(r => r.ev === 'mse_append_err'));
     h.live.stop();
   }
 
-  // Scenario 4: Simultaneous mse_fetch_err + audio error debounces to ONE reconnect
-  {
-    const h = makeHarness(async () => { throw new Error('network error'); });
-    h.live.start(3);
-    h.getMS().open();
-    await flush();
-    h.audio.emit('error');
-    h.advance(2000);
-    assert.strictEqual(h.getReconnects(), 1, 'Double error must debounce to a single reconnect');
-    h.live.stop();
-  }
-
-  // Scenario 5: TCP backpressure pauses reader at high-water mark (16) and abort unblocks cleanly
+  // Scenario 5: TCP backpressure pauses reader at high-water mark (16)
   {
     let readCount = 0;
     const h = makeHarness(async () => ({
-      ok: true,
-      headers: { get: () => '0' },
+      ok: true, status: 200,
       body: { getReader: () => ({ read: async () => ({ done: false, value: new Uint8Array([++readCount]) }) }) },
     }), { manualUpdateEnd: true });
     h.live.start(4);
     h.getMS().open();
     for (let i = 0; i < 30; i++) await flush();
-    assert.strictEqual(h.live.diag().pending, 16, 'Backpressure must cap pending at 16 without dropping chunks');
+    assert.strictEqual(h.live.diag().pending, 16);
     h.live.stop();
     assert.strictEqual(h.live.isMseActive(), false);
   }
@@ -894,6 +946,83 @@ const flush = () => new Promise(r => setImmediate(r));
         self.assertEqual(hub.current_track()["track_id"], "1")
         self.assertEqual(hub.data["stream_gen"], gen)
         self.assertEqual(hub.data["queue_rev"], fresh_rev + 1)
+
+    def test_belt_pacing_refills_after_swap_and_clamps_long_stall(self) -> None:
+        from plexcast.streamer import AudioBelt, PCM_CHUNK_BYTES, TARGET_LEAD_MS
+
+        belt = AudioBelt("192k")
+        t = 100.0
+        # Anchor pacing clock before first write, just like _run_belt_producer
+        belt.pace_t0 = t
+        belt.pace_origin_ms = 0
+
+        # Initial 20 x 100ms chunks (= TARGET_LEAD_MS) burst with zero sleep
+        for _ in range(TARGET_LEAD_MS // 100):
+            belt.pcm_bytes += PCM_CHUNK_BYTES
+            self.assertEqual(belt.pace_sleep_s(now=t), 0.0)
+        # 21st chunk exceeds TARGET_LEAD_MS -> sleeps ~100ms
+        belt.pcm_bytes += PCM_CHUNK_BYTES
+        self.assertAlmostEqual(belt.pace_sleep_s(now=t), 0.1, places=3)
+
+        # Simulate a 400ms track-swap stall: wall time advances 0.5s (0.1s sleep + 0.4s swap)
+        t += 0.5
+        self.assertEqual(belt.current_lead_ms(now=t), 1600)
+        for _ in range(4):
+            belt.pcm_bytes += PCM_CHUNK_BYTES
+            self.assertEqual(belt.pace_sleep_s(now=t), 0.0)
+        # Cushion is refilled back to 2000ms -> next chunk sleeps ~100ms again
+        belt.pcm_bytes += PCM_CHUNK_BYTES
+        self.assertAlmostEqual(belt.pace_sleep_s(now=t), 0.1, places=3)
+
+        # reset_pacing() (soft cut) bursts a fresh TARGET_LEAD_MS window
+        belt.reset_pacing()
+        self.assertEqual(belt.current_lead_ms(now=t), 0)
+        belt.pace_t0 = t
+        belt.pace_origin_ms = belt.belt_ms
+        for _ in range(TARGET_LEAD_MS // 100):
+            belt.pcm_bytes += PCM_CHUNK_BYTES
+            self.assertEqual(belt.pace_sleep_s(now=t), 0.0)
+        belt.pcm_bytes += PCM_CHUNK_BYTES
+        self.assertAlmostEqual(belt.pace_sleep_s(now=t), 0.1, places=3)
+
+        # Safety clamp: after a 10s Plex outage, re-anchors instead of bursting 10s
+        t += 10.0
+        belt.pcm_bytes += PCM_CHUNK_BYTES
+        self.assertEqual(belt.pace_sleep_s(now=t), 0.0)
+        self.assertEqual(belt.pace_t0, t)
+        self.assertEqual(belt.pace_origin_ms, belt.belt_ms)
+        for _ in range(TARGET_LEAD_MS // 100):
+            belt.pcm_bytes += PCM_CHUNK_BYTES
+            self.assertEqual(belt.pace_sleep_s(now=t), 0.0)
+        belt.pcm_bytes += PCM_CHUNK_BYTES
+        self.assertAlmostEqual(belt.pace_sleep_s(now=t), 0.1, places=3)
+
+    def test_belt_idle_grace_keeps_decoder_active_across_brief_disconnect(self) -> None:
+        from plexcast.streamer import AudioBelt, IDLE_GRACE_S
+
+        belt = AudioBelt("192k")
+        # Cold idle (no encoder, no listeners) -> False
+        self.assertFalse(belt.is_within_grace(now=10.0))
+
+        # Active listener records last_listener_at and returns True
+        q: asyncio.Queue[tuple[int, bytes] | None] = asyncio.Queue()
+        belt.subs.add(q)
+        belt.enc = SimpleNamespace(returncode=None)  # type: ignore[assignment]
+        self.assertTrue(belt.is_within_grace(now=10.0))
+        self.assertEqual(belt.grace_remaining_s(now=10.0), 0.0)
+
+        # Brief disconnect: stays within grace for < IDLE_GRACE_S while encoder is alive
+        belt.subs.discard(q)
+        self.assertTrue(belt.is_within_grace(now=10.0 + IDLE_GRACE_S - 0.5))
+        self.assertAlmostEqual(belt.grace_remaining_s(now=10.0 + IDLE_GRACE_S - 0.5), 0.5, places=3)
+
+        # Past IDLE_GRACE_S -> exits grace so producer tears down decoder & encoder
+        self.assertFalse(belt.is_within_grace(now=10.0 + IDLE_GRACE_S))
+        self.assertEqual(belt.grace_remaining_s(now=10.0 + IDLE_GRACE_S), 0.0)
+
+        # No encoder -> never stays within grace without listeners
+        belt.enc = None
+        self.assertFalse(belt.is_within_grace(now=10.5))
 
 
 class InsightsProviderTests(unittest.IsolatedAsyncioTestCase):

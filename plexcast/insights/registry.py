@@ -199,7 +199,7 @@ def _fallback_bubbles(
         if len(first_sent) > 25:
             fb.append(first_sent[:150] + ".")
     while len(fb) < 3:
-        fb.append("Streaming live via PlexCast Opus audio from your home Plex server.")
+        fb.append("Streaming live via PlexCast AAC audio from your home Plex server.")
     return fb[:9]
 
 

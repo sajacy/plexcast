@@ -36,6 +36,6 @@ class Settings:
     )
     pair_ttl_s: float = float(os.environ.get("PAIR_TTL_S", "120"))
     session_ttl_s: float = float(os.environ.get("SESSION_TTL_S", "86400"))
-    stream_bitrate: str = os.environ.get("STREAM_BITRATE", "112k")
+    stream_bitrate: str = os.environ.get("STREAM_BITRATE", "192k")
     insights_provider: str = os.environ.get("INSIGHTS_PROVIDER", "auto").strip().lower()
     gemini_tts_model: str = os.environ.get("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts").strip() or "gemini-3.8-flash-lite-tts"
