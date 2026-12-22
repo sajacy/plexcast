@@ -956,21 +956,21 @@ const flush = () => new Promise(r => setImmediate(r));
         belt.pace_t0 = t
         belt.pace_origin_ms = 0
 
-        # Initial 20 x 100ms chunks (= TARGET_LEAD_MS) burst with zero sleep
+        # Initial 40 x 100ms chunks (= TARGET_LEAD_MS) burst with zero sleep
         for _ in range(TARGET_LEAD_MS // 100):
             belt.pcm_bytes += PCM_CHUNK_BYTES
             self.assertEqual(belt.pace_sleep_s(now=t), 0.0)
-        # 21st chunk exceeds TARGET_LEAD_MS -> sleeps ~100ms
+        # Next chunk exceeds TARGET_LEAD_MS -> sleeps ~100ms
         belt.pcm_bytes += PCM_CHUNK_BYTES
         self.assertAlmostEqual(belt.pace_sleep_s(now=t), 0.1, places=3)
 
         # Simulate a 400ms track-swap stall: wall time advances 0.5s (0.1s sleep + 0.4s swap)
         t += 0.5
-        self.assertEqual(belt.current_lead_ms(now=t), 1600)
+        self.assertEqual(belt.current_lead_ms(now=t), TARGET_LEAD_MS - 400)
         for _ in range(4):
             belt.pcm_bytes += PCM_CHUNK_BYTES
             self.assertEqual(belt.pace_sleep_s(now=t), 0.0)
-        # Cushion is refilled back to 2000ms -> next chunk sleeps ~100ms again
+        # Cushion is refilled back to TARGET_LEAD_MS -> next chunk sleeps ~100ms again
         belt.pcm_bytes += PCM_CHUNK_BYTES
         self.assertAlmostEqual(belt.pace_sleep_s(now=t), 0.1, places=3)
 

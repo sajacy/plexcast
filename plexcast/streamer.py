@@ -32,8 +32,8 @@ FMP4_HEADER_MAX_BYTES = 262144                        # Guard against broken ffm
 FMP4_BOX_MAX_BYTES = 2 * 1024 * 1024                  # Safety ceiling for a single ISO BMFF box
 FMP4_INIT_BOXES = {b"ftyp", b"moov", b"free", b"skip", b"styp"}
 BELT_RING_MAX_FRAGS = 40                              # ~20s of 500ms fragments for seamless ?since_ms= resume
-INITIAL_RING_FRAGS = 4                                # ~2s initial burst window for fresh joins
-TARGET_LEAD_MS = 2000                                 # Keep ~2.0s buffered ahead of real-time across tracks & cuts
+INITIAL_RING_FRAGS = 8                                # ~4s initial burst window for fresh joins
+TARGET_LEAD_MS = 4000                                 # Keep ~4.0s buffered ahead of real-time across tracks & cuts
 HEARTBEAT_INTERVAL_S = 7.5
 IDLE_GRACE_S = 5.0                                    # Keep encoder & decoder alive across brief reconnects
 MAX_HISTORY = 100
