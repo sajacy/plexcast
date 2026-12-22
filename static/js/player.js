@@ -223,19 +223,21 @@ function renderPlayingNow(active) {
   const info = nuggets.info;
   const artSrc = (info && info.art_url) || active.thumb || FALLBACK_ART;
   const pill = (txt, acc) => txt && el('span', {cls: 'meta-pill' + (acc ? ' accent' : ''), text: txt});
+  const MAX_META_PILLS = 3;
+  const pills = info ? [
+    pill(info.audio_format && ('Source: ' + info.audio_format)),
+    pill(info.year && String(info.year), true),
+    ...(info.genres || []).slice(0, 2).map(g => pill(g)),
+    pill(info.studio),
+    pill(info.track_num && ('Track #' + info.track_num)),
+  ].filter(Boolean).slice(0, MAX_META_PILLS) : [];
 
   const left = el('div', {cls: 'now-left'},
     artImg(artSrc, {cls: 'now-art', alt: active.title || ''}),
     el('div', {cls: 'now-title', text: active.title || 'Unknown Track'}),
     el('div', {cls: 'now-artist', text: (info && info.artist) || active.artist || ''}),
     el('div', {cls: 'now-album', text: (info && info.album) || active.album || ''}),
-    el('div', {cls: 'meta-pills'},
-      info && pill(info.year && String(info.year), true),
-      info && pill(info.studio),
-      info && pill(info.track_num && ('Track #' + info.track_num)),
-      info && (info.genres || []).slice(0, 2).map(g => pill(g)),
-      info && pill(info.audio_format && ('Source: ' + info.audio_format)),
-    ),
+    el('div', {cls: 'meta-pills'}, pills),
     info && info.flavor && el('div', {cls: 'now-flavor', text: info.flavor}),
   );
 
