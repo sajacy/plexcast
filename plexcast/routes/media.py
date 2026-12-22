@@ -1,4 +1,4 @@
-"""Library browsing, search, insights, artwork proxy, and live WebM/Opus stream routes."""
+"""Library browsing, search, insights, artwork proxy, and live fMP4/AAC stream routes."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from plexcast.auth import AuthManager
 from plexcast.providers.plex import PlexClient
-from plexcast.streamer import HubState
+from plexcast.streamer import INITIAL_RING_FRAGS, HubState
 
 
 def make_media_router(auth: AuthManager, hub: HubState, provider: PlexClient) -> APIRouter:
@@ -47,40 +47,51 @@ def make_media_router(auth: AuthManager, hub: HubState, provider: PlexClient) ->
         content, media_type = await provider.fetch_art(path)
         return Response(content=content, media_type=media_type, headers={"Cache-Control": "public, max-age=86400"})
 
-    @router.get("/car/stream/live.webm", dependencies=guard)
-    async def live_webm_stream(request: Request) -> StreamingResponse:
-        """Chunked live WebM/Opus stream for MSE with monotonic PTS and bounded client latency."""
-        q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=48)
+    @router.get("/car/stream/live.mp4", dependencies=guard)
+    async def live_mp4_stream(request: Request, g: int = -1, since_ms: int = -1) -> Response:
+        """Chunked live fMP4/AAC-LC stream for MSE with seamless ?since_ms= resume."""
+        if g >= 0 and hub.belt.enc is not None and g != int(hub.data.get("stream_gen", 0)):
+            return Response(status_code=409, content="Stream generation changed")
+        q: asyncio.Queue[tuple[int, bytes] | None] = asyncio.Queue(maxsize=48)
         belt = hub.belt
 
         async def gen():
             belt.subs.add(q)
             hub.event().set()
             hub.event().clear()
-            sent_hdr = False
+            resuming = since_ms >= 0
+            sent_hdr = resuming
+            last_sent_ms = since_ms if resuming else -1
             try:
-                for cached in list(belt.ring):
+                ring_snap = list(belt.ring)
+                initial = [(t, f) for t, f in ring_snap if t >= since_ms - 50] if resuming else ring_snap[-INITIAL_RING_FRAGS:]
+                for ts_ms, frag in initial:
                     if not sent_hdr and belt.header:
                         yield belt.header
                         sent_hdr = True
-                    yield cached
+                    yield frag
+                    last_sent_ms = ts_ms
                 while not await request.is_disconnected():
                     try:
-                        chunk = await asyncio.wait_for(q.get(), timeout=2.0)
-                        if not chunk:
-                            break
-                        if not sent_hdr and belt.header:
-                            yield belt.header
-                            sent_hdr = True
-                        yield chunk
+                        item = await asyncio.wait_for(q.get(), timeout=2.0)
                     except asyncio.TimeoutError:
                         continue
+                    if item is None:
+                        break
+                    ts_ms, frag = item
+                    if last_sent_ms >= 0 and ts_ms <= last_sent_ms:
+                        continue
+                    if not sent_hdr and belt.header:
+                        yield belt.header
+                        sent_hdr = True
+                    yield frag
+                    last_sent_ms = ts_ms
             finally:
                 belt.subs.discard(q)
 
         return StreamingResponse(
             gen(),
-            media_type="audio/webm",
+            media_type="audio/mp4",
             headers={
                 "Cache-Control": "no-store, no-cache, must-revalidate",
                 "X-Accel-Buffering": "no",

@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-from array import array
 import asyncio
 import base64
 from collections import deque
 import json
+import math
 import os
 import re
-import sys
 from typing import Any
 
 import httpx
+import numpy as np
 
 from plexcast.config import Settings, logger
 
@@ -194,62 +194,27 @@ def build_tts_payload(model: str, voice_name: str, spoken_text: str, style_dir: 
     }
 
 
-def _pcm_to_array(pcm: bytes) -> array:
+def _pcm_to_stereo(pcm: bytes) -> np.ndarray:
     aligned = len(pcm) - (len(pcm) % BYTES_PER_FRAME)
-    samples = array("h")
-    samples.frombytes(pcm[:aligned])
-    if sys.byteorder == "big":
-        samples.byteswap()
-    return samples
-
-
-def _array_to_pcm(samples: array) -> bytes:
-    if sys.byteorder == "big":
-        out = array("h", samples)
-        out.byteswap()
-        return out.tobytes()
-    return samples.tobytes()
+    return np.frombuffer(pcm, dtype="<i2", count=aligned // 2).reshape(-1, CHANNELS)
 
 
 def trim_and_normalize_pcm(pcm: bytes) -> bytes:
     """Trim leading/trailing silence and peak-normalize 48 kHz stereo s16le voice PCM."""
-    if len(pcm) < BYTES_PER_FRAME:
+    stereo = _pcm_to_stereo(pcm) if len(pcm) >= BYTES_PER_FRAME else None
+    if stereo is None or stereo.shape[0] == 0:
         return b""
-    samples = _pcm_to_array(pcm)
-    n_frames = len(samples) // 2
-    if n_frames == 0:
+    amp = np.abs(stereo.astype(np.int32)).max(axis=1)
+    active = np.flatnonzero(amp > SILENCE_THRESHOLD)
+    if active.size == 0:
         return b""
-
-    first = -1
-    last = -1
-    peak = 0
-    for i in range(n_frames):
-        li = abs(samples[i * 2])
-        ri = abs(samples[i * 2 + 1])
-        amp = li if li >= ri else ri
-        if amp > peak:
-            peak = amp
-        if amp > SILENCE_THRESHOLD:
-            if first < 0:
-                first = i
-            last = i
-
-    if first < 0 or last < first:
-        return b""
-
-    start_f = max(0, first - SILENCE_PAD_FRAMES)
-    end_f = min(n_frames, last + 1 + SILENCE_PAD_FRAMES)
-    max_frames = MAX_CLIP_BYTES // BYTES_PER_FRAME
-    if end_f - start_f > max_frames:
-        end_f = start_f + max_frames
-
-    trimmed = samples[start_f * 2 : end_f * 2]
-    if peak > 0:
-        gain = min(4.0, max(0.25, (0.96 * 32767.0) / float(peak)))
-        for i in range(len(trimmed)):
-            v = int(trimmed[i] * gain)
-            trimmed[i] = 32767 if v > 32767 else (-32768 if v < -32768 else v)
-    return _array_to_pcm(trimmed)
+    start_f = max(0, int(active[0]) - SILENCE_PAD_FRAMES)
+    end_f = min(stereo.shape[0], int(active[-1]) + 1 + SILENCE_PAD_FRAMES, start_f + MAX_CLIP_BYTES // BYTES_PER_FRAME)
+    trimmed, peak = stereo[start_f:end_f], int(amp.max())
+    if peak <= 0:
+        return trimmed.astype("<i2", copy=False).tobytes()
+    gain = min(4.0, max(0.25, (0.96 * 32767.0) / float(peak)))
+    return np.clip(trimmed.astype(np.float64) * gain, -32768.0, 32767.0).astype("<i2").tobytes()
 
 
 async def decode_to_belt_pcm(raw: bytes, mime_type: str) -> bytes:
@@ -374,8 +339,8 @@ class VoiceoverMixer:
     """Real-time stereo PCM ducker/mixer that layers queued DJ voice clips over music."""
 
     def __init__(self) -> None:
-        self._queue: deque[array] = deque()
-        self._clip: array | None = None
+        self._queue: deque[np.ndarray] = deque()
+        self._clip: np.ndarray | None = None
         self._pos: int = 0
         self._gain: float = 1.0
         self._state: str = "idle"  # idle | ducking | speaking | holding | recovering
@@ -384,7 +349,10 @@ class VoiceoverMixer:
     def enqueue(self, pcm: bytes) -> None:
         if len(pcm) < BYTES_PER_FRAME:
             return
-        self._queue.append(_pcm_to_array(pcm))
+        clip = _pcm_to_stereo(pcm).copy()
+        if clip.shape[0] == 0:
+            return
+        self._queue.append(clip)
         if self._state in ("idle", "recovering"):
             self._state = "ducking"
 
@@ -400,97 +368,69 @@ class VoiceoverMixer:
             self._state = "idle"
 
     def mix(self, pcm: bytes) -> bytes:
-        if self._state == "idle" and not self._queue and self._gain >= 0.999:
+        if (self._state == "idle" and not self._queue and self._gain >= 0.999) or len(pcm) < BYTES_PER_FRAME:
             return pcm
-        if len(pcm) < BYTES_PER_FRAME:
+        out = _pcm_to_stereo(pcm).copy()
+        n_frames = out.shape[0]
+        if n_frames == 0:
             return pcm
-
-        samples = _pcm_to_array(pcm)
-        n_frames = len(samples) // 2
         step_down = (1.0 - DUCK_GAIN) / float(FADE_DOWN_FRAMES)
         step_up = (1.0 - DUCK_GAIN) / float(FADE_UP_FRAMES)
+        state, gain, clip, pos, hold_left, idx = self._state, self._gain, self._clip, self._pos, self._hold_left, 0
 
-        state = self._state
-        gain = self._gain
-        clip = self._clip
-        pos = self._pos
-        hold_left = self._hold_left
+        def apply_ramp(take: int, step: float, target: float, down: bool) -> float:
+            ramp = np.arange(1, take + 1, dtype=np.float64) * step
+            gains = np.maximum(target, gain - ramp) if down else np.minimum(target, gain + ramp)
+            out[idx : idx + take] = (out[idx : idx + take].astype(np.float64) * gains[:, None]).astype("<i2")
+            return float(gains[-1])
 
-        for i in range(n_frames):
-            li = i * 2
-            ri = li + 1
-            ml = samples[li]
-            mr = samples[ri]
-
+        while idx < n_frames:
+            rem = n_frames - idx
             if state == "idle":
-                if self._queue:
-                    state = "ducking"
-                else:
+                if not self._queue:
                     break
-
-            if state == "ducking":
-                gain -= step_down
-                if gain <= DUCK_GAIN:
+                state = "ducking"
+            elif state == "ducking":
+                take = min(rem, max(1, math.ceil((gain - DUCK_GAIN) / step_down)))
+                gain = apply_ramp(take, step_down, DUCK_GAIN, down=True)
+                idx += take
+                if gain <= DUCK_GAIN + 1e-12:
                     gain = DUCK_GAIN
                     if self._queue:
-                        clip = self._queue.popleft()
-                        pos = 0
-                        state = "speaking"
+                        clip, pos, state = self._queue.popleft(), 0, "speaking"
                     else:
-                        hold_left = HOLD_TAIL_FRAMES
-                        state = "holding"
-                samples[li] = int(ml * gain)
-                samples[ri] = int(mr * gain)
-                continue
-
-            if state == "speaking":
-                if clip is not None and pos + 1 < len(clip):
-                    vl = clip[pos]
-                    vr = clip[pos + 1]
-                    pos += 2
-                    ol = int(ml * DUCK_GAIN + vl * VOICE_GAIN)
-                    or_ = int(mr * DUCK_GAIN + vr * VOICE_GAIN)
-                    samples[li] = 32767 if ol > 32767 else (-32768 if ol < -32768 else ol)
-                    samples[ri] = 32767 if or_ > 32767 else (-32768 if or_ < -32768 else or_)
-                    if pos + 1 >= len(clip):
-                        clip = None
-                        pos = 0
-                        hold_left = INTER_CLIP_GAP_FRAMES if self._queue else HOLD_TAIL_FRAMES
-                        state = "holding"
-                else:
-                    clip = None
-                    pos = 0
+                        hold_left, state = HOLD_TAIL_FRAMES, "holding"
+            elif state == "speaking":
+                if clip is not None and pos < clip.shape[0]:
+                    take = min(rem, clip.shape[0] - pos)
+                    mixed = (
+                        out[idx : idx + take].astype(np.float64) * DUCK_GAIN
+                        + clip[pos : pos + take].astype(np.float64) * VOICE_GAIN
+                    )
+                    out[idx : idx + take] = np.clip(mixed, -32768.0, 32767.0).astype("<i2")
+                    pos, idx = pos + take, idx + take
+                if clip is None or pos >= clip.shape[0]:
+                    clip, pos, state = None, 0, "holding"
                     hold_left = INTER_CLIP_GAP_FRAMES if self._queue else HOLD_TAIL_FRAMES
-                    state = "holding"
-                    samples[li] = int(ml * DUCK_GAIN)
-                    samples[ri] = int(mr * DUCK_GAIN)
-                continue
-
-            if state == "holding":
-                samples[li] = int(ml * DUCK_GAIN)
-                samples[ri] = int(mr * DUCK_GAIN)
-                hold_left -= 1
+            elif state == "holding":
+                if hold_left > 0:
+                    take = min(rem, hold_left)
+                    out[idx : idx + take] = (out[idx : idx + take].astype(np.float64) * DUCK_GAIN).astype("<i2")
+                    hold_left, idx = hold_left - take, idx + take
                 if hold_left <= 0:
                     if self._queue:
-                        clip = self._queue.popleft()
-                        pos = 0
-                        state = "speaking"
+                        clip, pos, state = self._queue.popleft(), 0, "speaking"
                     else:
                         state = "recovering"
-                continue
-
-            if state == "recovering":
-                gain += step_up
-                if gain >= 1.0:
-                    gain = 1.0
-                    state = "idle"
+            elif state == "recovering":
+                if gain >= 1.0 - 1e-12:
+                    gain, state = 1.0, "idle"
                     break
-                samples[li] = int(ml * gain)
-                samples[ri] = int(mr * gain)
+                take = min(rem, max(1, math.ceil((1.0 - gain) / step_up)))
+                gain = apply_ramp(take, step_up, 1.0, down=False)
+                idx += take
+                if gain >= 1.0 - 1e-12:
+                    gain, state = 1.0, "idle"
 
-        self._state = state
-        self._gain = gain
-        self._clip = clip
-        self._pos = pos
-        self._hold_left = hold_left
-        return _array_to_pcm(samples)
+        self._state, self._gain, self._clip, self._pos, self._hold_left = state, gain, clip, pos, hold_left
+        return out.tobytes()
